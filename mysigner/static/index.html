@@ -250,8 +250,9 @@
         <h2 style="font-size:14px;margin-bottom:8px;">Cấu hình IP Tailscale / WireGuard cho Auto-Refresh từ xa (Server Linux)</h2>
         <form id="remote-dev-form" class="row" style="align-items:flex-end;">
           <div>
-            <label>UDID thiết bị iOS</label>
-            <input type="text" id="remote-udid" required placeholder="00008120-..." />
+            <label>UDID thiết bị iOS (chọn từ danh sách hoặc nhập)</label>
+            <input type="text" id="remote-udid" list="udid-suggestions" required placeholder="00008120-..." />
+            <datalist id="udid-suggestions"></datalist>
           </div>
           <div>
             <label>IP Tailscale / WireGuard của iPhone</label>
@@ -259,6 +260,20 @@
           </div>
           <div style="flex:0 0 auto;">
             <button type="submit" class="btn btn-primary">Lưu &amp; Kiểm Tra Kết Nối</button>
+          </div>
+        </form>
+
+        <form id="upload-pairing-form" class="row" style="align-items:flex-end;margin-top:10px;">
+          <div>
+            <label>Hoặc tải lên file Pairing Record (&lt;UDID&gt;.plist) để tự nhận UDID</label>
+            <input type="file" id="pairing-file-input" name="pairing_file" accept=".plist" required />
+          </div>
+          <div>
+            <label>IP Tailscale / WireGuard (tùy chọn)</label>
+            <input type="text" name="remote_host" placeholder="vd: 100.126.80.10" />
+          </div>
+          <div style="flex:0 0 auto;">
+            <button type="submit" class="btn btn-secondary">Tải .plist &amp; Đăng Ký</button>
           </div>
         </form>
 
@@ -419,6 +434,9 @@
       const rtbody = document.getElementById('remote-devices-tbody');
 
       const rlist = d.remote_devices || [];
+      const suggestions = new Set([...(d.available_pairings || []), ...(d.devices || []).map(x => x.udid)]);
+      document.getElementById('udid-suggestions').innerHTML = Array.from(suggestions)
+        .map(u => `<option value="${u}"></option>`).join('');
       if (rlist.length === 0) {
         rtbody.innerHTML = '<tr><td colspan="5" style="color:var(--muted)">Chưa có thiết bị từ xa nào được lưu.</td></tr>';
       } else {
@@ -526,6 +544,19 @@
       });
       const d = await res.json();
       alert(d.message || d.detail);
+      refreshDevices();
+    });
+
+    document.getElementById('upload-pairing-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const res = await fetch('/api/devices/upload-pairing', { method: 'POST', body: fd });
+      const d = await res.json();
+      if (res.ok && d.ok) {
+        document.getElementById('remote-udid').value = d.udid || '';
+      }
+      alert(d.message || d.detail);
+      e.target.reset();
       refreshDevices();
     });
 

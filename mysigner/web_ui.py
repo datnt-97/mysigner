@@ -285,12 +285,58 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
                         "has_pairing": has_pair,
                     }
                 )
+        available_pairings = sorted(
+            p.stem for p in paths.pairings_dir.glob("*.plist") if p.name.lower() != "systemconfiguration.plist"
+        )
         return {
             "ok": True,
             "error": usb_error,
             "devices": devices_out,
             "remote_devices": remote_devices_out,
+            "available_pairings": available_pairings,
         }
+
+    @web.post("/api/devices/upload-pairing")
+    async def api_upload_pairing(
+        pairing_file: UploadFile = File(...),
+        remote_host: str = Form(""),
+        name: str = Form(""),
+    ) -> Dict[str, Any]:
+        import plistlib
+        from .security import chmod_private_file
+
+        fname = Path(pairing_file.filename or "").name
+        if not fname.lower().endswith(".plist"):
+            raise HTTPException(status_code=400, detail="File phải có đuôi .plist (từ thư mục Lockdown).")
+
+        raw = await pairing_file.read()
+        try:
+            parsed = plistlib.loads(raw)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"File .plist không hợp lệ: {exc}")
+
+        if not isinstance(parsed, dict) or "HostID" not in parsed:
+            raise HTTPException(status_code=400, detail="File .plist không phải Pairing Record hợp lệ (thiếu HostID).")
+
+        udid = Path(fname).stem
+        dest = paths.pairings_dir / f"{udid}.plist"
+        dest.write_bytes(raw)
+        chmod_private_file(dest)
+
+        rhost = remote_host.strip()
+        db.upsert_device(udid=udid, name=name.strip(), remote_host=rhost)
+
+        reachable = False
+        msg = f"Đã lưu Pairing Record cho UDID {udid}."
+        if rhost:
+            try:
+                dev = probe_remote_device(rhost, udid, pairings_dir=paths.pairings_dir)
+                db.upsert_device(dev.udid, dev.name, dev.ios_version, remote_host=rhost)
+                reachable = True
+                msg = f"Đã lưu & kết nối thành công tới {dev.name or udid} qua {rhost}:62078!"
+            except Exception as exc:
+                msg = f"Đã lưu Pairing Record + IP {rhost} (chưa ping được: {exc})"
+        return {"ok": True, "udid": udid, "reachable": reachable, "message": msg}
 
     @web.delete("/api/devices/remote/{udid}")
     def api_delete_remote_device(udid: str) -> Dict[str, Any]:

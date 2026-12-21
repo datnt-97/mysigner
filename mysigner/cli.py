@@ -20,6 +20,7 @@ from .daemon import AutoRefreshDaemon, set_windows_autostart
 from .db import InstallationDB
 from .device import (
     enable_wifi_sync as device_enable_wifi_sync,
+    find_pairing_record,
     install_ipa as device_install_ipa,
     list_devices as device_list_devices,
     probe_remote_device,
@@ -404,6 +405,62 @@ def enable_wifi(
     try:
         dev = device_enable_wifi_sync(udid=udid)
         console.print(f"[green]Đã bật Wi-Fi Sync thành công cho {dev.name or dev.udid}![/green]")
+    except Exception as exc:
+        console.print(f"[red]Lỗi:[/red] {exc}")
+        raise typer.Exit(code=1)
+
+
+@app.command(name="pair-for-server")
+def pair_for_server(
+    server: str = typer.Option(..., "--server", "-s", help="URL Server Linux (vd: http://100.72.159.51:8765)"),
+    iphone_ip: str = typer.Option(..., "--ip", help="IP Tailscale/WireGuard của iPhone (vd: 100.126.80.10)"),
+    username: str = typer.Option("admin", "--user", "-u", prompt=True, help="Tài khoản đăng nhập MySigner GUI"),
+    password: str = typer.Option(..., "--password", "-p", prompt=True, hide_input=True, help="Mật khẩu MySigner GUI"),
+) -> None:
+    """1-click khi cắm cáp USB lần đầu: tự lấy UDID, bật Wi-Fi Sync, tải Pairing Record lên Server Linux."""
+    paths, _ = _ctx()
+    try:
+        devs = device_list_devices()
+        if not devs:
+            console.print("[red]Không thấy iPhone/iPad nào đang cắm USB. Hãy cắm cáp và bấm Tin cậy trên máy.[/red]")
+            raise typer.Exit(code=1)
+        dev = devs[0]
+        console.print(f"[cyan]Phát hiện thiết bị:[/cyan] {dev.name or dev.product_type} | UDID: [bold]{dev.udid}[/bold]")
+
+        device_enable_wifi_sync(udid=dev.udid)
+        console.print("[green]1/3 Đã bật Wi-Fi Sync (cổng 62078).[/green]")
+
+        pairing_path = find_pairing_record(dev.udid, paths.pairings_dir)
+        if pairing_path is None:
+            console.print(f"[red]Không tìm thấy file Pairing Record cho {dev.udid}. Hãy mở iTunes/Trust máy trước.[/red]")
+            raise typer.Exit(code=1)
+
+        base_url = server.rstrip("/")
+        login_res = requests.post(
+            f"{base_url}/api/auth/login",
+            json={"username": username, "password": password},
+            timeout=15,
+        )
+        if not login_res.ok:
+            console.print(f"[red]Đăng nhập Server thất bại:[/red] {login_res.text}")
+            raise typer.Exit(code=1)
+        jwt_tok = login_res.json()["access_token"]
+        console.print("[green]2/3 Đã xác thực JWT với Server Linux.[/green]")
+
+        with pairing_path.open("rb") as pf:
+            up_res = requests.post(
+                f"{base_url}/api/devices/upload-pairing",
+                headers={"Authorization": f"Bearer {jwt_tok}"},
+                files={"pairing_file": (f"{dev.udid}.plist", pf, "application/octet-stream")},
+                data={"remote_host": iphone_ip.strip(), "name": dev.name or ""},
+                timeout=30,
+            )
+        if not up_res.ok:
+            console.print(f"[red]Upload Pairing Record thất bại:[/red] {up_res.text}")
+            raise typer.Exit(code=1)
+        console.print(f"[green]3/3 Hoàn tất:[/green] {up_res.json().get('message')}")
+    except typer.Exit:
+        raise
     except Exception as exc:
         console.print(f"[red]Lỗi:[/red] {exc}")
         raise typer.Exit(code=1)
