@@ -23,6 +23,7 @@ from .daemon import AutoRefreshDaemon, set_windows_autostart
 from .db import InstallationDB
 from .device import (
     enable_wifi_sync,
+    find_pairing_record,
     install_ipa as device_install_ipa,
     list_devices as device_list_devices,
     probe_remote_device,
@@ -250,14 +251,28 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
                 db.upsert_device(d.udid, d.name, d.ios_version)
                 item = d.__dict__.copy()
                 item["remote_host"] = db.get_remote_host(d.udid)
+                item["has_pairing"] = find_pairing_record(d.udid, paths.pairings_dir) is not None
                 devices_out.append(item)
         except Exception as exc:
             usb_error = str(exc)
 
+        remote_devices_out: List[Dict[str, Any]] = []
         for saved in db.list_saved_devices():
+            rhost = (saved.get("remote_host") or "").strip()
+            has_pair = find_pairing_record(saved["udid"], paths.pairings_dir) is not None
+            if rhost:
+                remote_devices_out.append(
+                    {
+                        "udid": saved["udid"],
+                        "name": saved.get("name", ""),
+                        "ios_version": saved.get("ios_version", ""),
+                        "remote_host": rhost,
+                        "has_pairing": has_pair,
+                        "last_seen": saved.get("last_seen", ""),
+                    }
+                )
             if saved["udid"].lower() in seen:
                 continue
-            rhost = (saved.get("remote_host") or "").strip()
             if rhost:
                 devices_out.append(
                     {
@@ -267,9 +282,22 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
                         "ios_version": saved.get("ios_version", ""),
                         "connection_type": f"Remote VPN ({rhost})",
                         "remote_host": rhost,
+                        "has_pairing": has_pair,
                     }
                 )
-        return {"ok": True, "error": usb_error, "devices": devices_out}
+        return {
+            "ok": True,
+            "error": usb_error,
+            "devices": devices_out,
+            "remote_devices": remote_devices_out,
+        }
+
+    @web.delete("/api/devices/remote/{udid}")
+    def api_delete_remote_device(udid: str) -> Dict[str, Any]:
+        deleted = db.delete_device(udid)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị.")
+        return {"ok": True}
 
     @web.post("/api/devices/remote")
     def api_set_remote_device(body: RemoteDeviceRequest) -> Dict[str, Any]:

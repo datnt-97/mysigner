@@ -151,6 +151,11 @@ class InstallationDB:
             row = conn.execute("SELECT remote_host FROM devices WHERE lower(udid) = lower(?)", (udid,)).fetchone()
         return str(row["remote_host"]) if row and row["remote_host"] else ""
 
+    def delete_device(self, udid: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM devices WHERE lower(udid) = lower(?)", (udid,))
+            return cur.rowcount > 0
+
     def upsert_installation(
         self,
         *,
