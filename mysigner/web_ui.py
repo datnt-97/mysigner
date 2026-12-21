@@ -437,6 +437,7 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
         mode: str = Form("apple_id"),
         apple_id: str = Form(""),
         udid: str = Form(""),
+        udids: List[str] = Form(default=[]),
         p12_file: Optional[UploadFile] = File(None),
         p12_password: str = Form(""),
         provision_file: Optional[UploadFile] = File(None),
@@ -471,7 +472,13 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
             effective_pass = p12_password
             effective_prov: Optional[Path] = None
             effective_bundle = bundle_id.strip() or None
-            target_udid = udid.strip() or None
+
+            # Collect deduplicated target UDIDs (supports multi-device selection!)
+            target_udids: List[str] = []
+            for u in [*udids, udid]:
+                u_clean = (u or "").strip()
+                if u_clean and u_clean not in target_udids:
+                    target_udids.append(u_clean)
 
             if mode == "apple_id":
                 if not apple_id.strip():
@@ -479,16 +486,19 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
                 session = AppleSession.load(paths.sessions_dir / f"{apple_id.strip()}.json")
                 if session is None:
                     raise HTTPException(status_code=400, detail=f"Chưa đăng nhập Apple ID: {apple_id}")
-                if not target_udid:
-                    devs = device_list_devices()
-                    if not devs:
-                        raise HTTPException(status_code=400, detail="Hãy cắm iPhone/iPad hoặc nhập UDID.")
-                    target_udid = devs[0].udid
+                if not target_udids:
+                    try:
+                        devs = device_list_devices()
+                        target_udids = [d.udid for d in devs]
+                    except Exception:
+                        pass
+                if not target_udids:
+                    raise HTTPException(status_code=400, detail="Hãy chọn ít nhất 1 thiết bị iOS (USB hoặc Remote VPN).")
 
                 anisette = RemoteAnisetteClient(settings.anisette_servers)
                 portal = AppleDeveloperPortal(session, anisette)
                 materials = portal.prepare_signing_materials(
-                    udid=target_udid,
+                    udids=target_udids,
                     bundle_id=effective_bundle or orig_info.bundle_id,
                     app_name=app_name.strip() or orig_info.display_name,
                     certs_dir=paths.certs_dir,
@@ -527,41 +537,52 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
                 remove_plugins=remove_plugins,
             )
 
-            installed_device = None
+            install_results: List[Dict[str, Any]] = []
             if install_usb:
-                rhost = db.get_remote_host(target_udid) if target_udid else ""
-                try:
-                    dev = device_install_ipa(
-                        result.output_ipa,
-                        udid=target_udid,
-                        remote_host=None,
-                        pairings_dir=paths.pairings_dir,
-                    )
-                except Exception:
-                    if not rhost:
-                        raise
-                    dev = device_install_ipa(
-                        result.output_ipa,
-                        udid=target_udid,
-                        remote_host=rhost,
-                        pairings_dir=paths.pairings_dir,
-                    )
-                target_udid = dev.udid
-                installed_device = dev.name or dev.udid
+                install_targets = target_udids or [None]  # type: ignore[list-item]
+                for tid in install_targets:
+                    rhost = db.get_remote_host(tid) if tid else ""
+                    try:
+                        try:
+                            dev = device_install_ipa(
+                                result.output_ipa,
+                                udid=tid,
+                                remote_host=None,
+                                pairings_dir=paths.pairings_dir,
+                            )
+                        except Exception:
+                            if not rhost:
+                                raise
+                            dev = device_install_ipa(
+                                result.output_ipa,
+                                udid=tid,
+                                remote_host=rhost,
+                                pairings_dir=paths.pairings_dir,
+                            )
+                        if dev.udid not in target_udids:
+                            target_udids.append(dev.udid)
+                        install_results.append(
+                            {"udid": dev.udid, "device": dev.name or dev.udid, "ok": True, "error": ""}
+                        )
+                    except Exception as exc:
+                        install_results.append(
+                            {"udid": tid or "", "device": tid or "USB", "ok": False, "error": str(exc)}
+                        )
 
-            if auto_refresh and target_udid:
-                db.upsert_installation(
-                    udid=target_udid,
-                    bundle_id=result.ipa_info.bundle_id,
-                    app_name=result.ipa_info.display_name,
-                    ipa_path=ipa_path,
-                    dylibs=saved_dylibs,
-                    apple_id=apple_id.strip() if mode == "apple_id" else "",
-                    p12_path=str(effective_p12),
-                    provision_path=str(effective_prov),
-                    valid_days=7,
-                    auto_refresh=True,
-                )
+            if auto_refresh and target_udids:
+                for tid in target_udids:
+                    db.upsert_installation(
+                        udid=tid,
+                        bundle_id=result.ipa_info.bundle_id,
+                        app_name=result.ipa_info.display_name,
+                        ipa_path=ipa_path,
+                        dylibs=saved_dylibs,
+                        apple_id=apple_id.strip() if mode == "apple_id" else "",
+                        p12_path=str(effective_p12),
+                        provision_path=str(effective_prov),
+                        valid_days=7,
+                        auto_refresh=True,
+                    )
 
             return {
                 "ok": True,
@@ -570,7 +591,8 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
                 "bundle_id": result.ipa_info.bundle_id,
                 "app_name": result.ipa_info.display_name,
                 "injected_dylibs": result.injected_dylibs,
-                "installed_device": installed_device,
+                "installed_devices": install_results,
+                "installed_device": ", ".join(r["device"] for r in install_results if r["ok"]) or None,
             }
         except HTTPException:
             raise

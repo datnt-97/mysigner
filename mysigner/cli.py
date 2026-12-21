@@ -287,7 +287,7 @@ def sign(
     ipa: Path = typer.Argument(..., exists=True, help="Đường dẫn file .ipa gốc"),
     output: Optional[Path] = typer.Option(None, "-o", "--output", help="Đường dẫn xuất file .ipa đã ký"),
     apple_id: Optional[str] = typer.Option(None, "--apple-id", "-u", help="Apple ID đã đăng nhập để tự xin cert 7 ngày"),
-    udid: Optional[str] = typer.Option(None, "--udid", help="UDID thiết bị iOS (bắt buộc nếu dùng Apple ID mà chưa cắm máy)"),
+    udid: Optional[List[str]] = typer.Option(None, "--udid", help="UDID thiết bị iOS (truyền nhiều lần để ký cho nhiều máy)"),
     p12: Optional[Path] = typer.Option(None, "--p12", help="Đường dẫn chứng chỉ .p12 (nếu ký offline)"),
     p12_password: str = typer.Option("", "--p12-pass", help="Mật khẩu file .p12"),
     provision: Optional[Path] = typer.Option(None, "--provision", "-m", help="Đường dẫn .mobileprovision (nếu ký offline)"),
@@ -308,7 +308,7 @@ def sign(
     effective_pass = p12_password
     effective_prov = provision
     effective_bundle = bundle_id
-    target_udid = udid
+    target_udids: List[str] = [u.strip() for u in (udid or []) if u.strip()]
 
     try:
         # Read original IPA metadata first
@@ -322,18 +322,18 @@ def sign(
                 console.print(f"[red]Chưa có phiên đăng nhập cho {apple_id}. Hãy chạy `mysigner login -u {apple_id}` trước.[/red]")
                 raise typer.Exit(code=1)
 
-            if not target_udid:
+            if not target_udids:
                 devs = device_list_devices()
                 if not devs:
                     console.print("[red]Hãy cắm thiết bị iOS hoặc truyền --udid.[/red]")
                     raise typer.Exit(code=1)
-                target_udid = devs[0].udid
+                target_udids = [d.udid for d in devs]
 
             anisette = RemoteAnisetteClient(settings.anisette_servers)
             portal = AppleDeveloperPortal(session, anisette)
-            with console.status("Đang xin chứng chỉ & provisioning profile từ Apple Developer Portal..."):
+            with console.status(f"Đang xin chứng chỉ & provisioning profile cho {len(target_udids)} thiết bị..."):
                 materials = portal.prepare_signing_materials(
-                    udid=target_udid,
+                    udids=target_udids,
                     bundle_id=bundle_id or orig_info.bundle_id,
                     app_name=app_name or orig_info.display_name,
                     certs_dir=paths.certs_dir,
@@ -370,25 +370,35 @@ def sign(
             console.print(f"  Đã inject dylib: {result.injected_dylibs}")
 
         if install:
-            with console.status("Đang cài đặt IPA lên thiết bị iOS..."):
-                dev = device_install_ipa(result.output_ipa, udid=target_udid)
-            target_udid = dev.udid
-            console.print(f"[green]Đã cài đặt thành công lên {dev.name or dev.udid}![/green]")
+            install_targets = target_udids or [None]  # type: ignore[list-item]
+            for tid in install_targets:
+                rhost = db.get_remote_host(tid) if tid else ""
+                with console.status(f"Đang cài đặt IPA lên thiết bị {tid or 'USB'}..."):
+                    try:
+                        dev = device_install_ipa(result.output_ipa, udid=tid, remote_host=None, pairings_dir=paths.pairings_dir)
+                    except Exception:
+                        if not rhost:
+                            raise
+                        dev = device_install_ipa(result.output_ipa, udid=tid, remote_host=rhost, pairings_dir=paths.pairings_dir)
+                if dev.udid not in target_udids:
+                    target_udids.append(dev.udid)
+                console.print(f"[green]Đã cài đặt thành công lên {dev.name or dev.udid}![/green]")
 
-        if auto_refresh and target_udid:
-            db.upsert_installation(
-                udid=target_udid,
-                bundle_id=result.ipa_info.bundle_id,
-                app_name=result.ipa_info.display_name,
-                ipa_path=ipa,
-                dylibs=list(dylib or []),
-                apple_id=apple_id or "",
-                p12_path=str(effective_p12),
-                provision_path=str(effective_prov),
-                valid_days=7,
-                auto_refresh=True,
-            )
-            console.print("[cyan]Đã lưu vào installations.db để Daemon tự động gia hạn.[/cyan]")
+        if auto_refresh and target_udids:
+            for tid in target_udids:
+                db.upsert_installation(
+                    udid=tid,
+                    bundle_id=result.ipa_info.bundle_id,
+                    app_name=result.ipa_info.display_name,
+                    ipa_path=ipa,
+                    dylibs=list(dylib or []),
+                    apple_id=apple_id or "",
+                    p12_path=str(effective_p12),
+                    provision_path=str(effective_prov),
+                    valid_days=7,
+                    auto_refresh=True,
+                )
+            console.print(f"[cyan]Đã lưu {len(target_udids)} thiết bị vào installations.db để Daemon tự động gia hạn.[/cyan]")
 
     except typer.Exit:
         raise

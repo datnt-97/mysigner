@@ -204,10 +204,15 @@
             <div id="mode-apple">
               <label>Apple ID đã đăng nhập</label>
               <select id="apple-id-select" name="apple_id"></select>
-              <label>Thiết bị iOS mục tiêu (UDID)</label>
-              <div class="row">
-                <select id="device-select" name="udid"></select>
-                <button type="button" class="btn btn-secondary" style="flex:0" onclick="refreshDevices()">Quét</button>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;margin-bottom:5px;">
+                <label style="margin:0;">Thiết bị iOS mục tiêu (chọn được nhiều máy)</label>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="btn btn-secondary" style="padding:3px 8px;font-size:11px;" onclick="toggleAllDevices()">Chọn tất cả</button>
+                  <button type="button" class="btn btn-secondary" style="padding:3px 8px;font-size:11px;" onclick="refreshDevices()">Quét</button>
+                </div>
+              </div>
+              <div id="device-checkboxes" style="background:var(--card-2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;max-height:130px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;">
+                <span style="color:var(--muted);font-size:12px;">Đang tải danh sách thiết bị...</span>
               </div>
             </div>
 
@@ -429,7 +434,7 @@
     async function refreshDevices() {
       const res = await fetch('/api/devices');
       const d = await res.json();
-      const sel = document.getElementById('device-select');
+      const box = document.getElementById('device-checkboxes');
       const tbody = document.getElementById('devices-tbody');
       const rtbody = document.getElementById('remote-devices-tbody');
 
@@ -455,16 +460,26 @@
       }
 
       if (!d.devices || d.devices.length === 0) {
-        sel.innerHTML = '<option value="">-- Không có thiết bị USB --</option>';
+        box.innerHTML = '<span style="color:var(--muted);font-size:12px;">Chưa có thiết bị nào (hãy thêm ở tab Thiết Bị &amp; Auto-Refresh).</span>';
         tbody.innerHTML = `<tr><td colspan="5" style="color:var(--muted)">${d.error || 'Chưa có thiết bị iOS nào đang kết nối.'}</td></tr>`;
         return;
       }
-      sel.innerHTML = d.devices.map(x => `<option value="${x.udid}">${x.name || x.product_type || x.udid} (${x.udid.slice(0,10)}...)</option>`).join('');
+      box.innerHTML = d.devices.map((x, idx) => `
+        <label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);font-size:13px;cursor:pointer;">
+          <input type="checkbox" name="udids" value="${x.udid}" ${idx === 0 ? 'checked' : ''} />
+          <span>${x.name || x.product_type || x.udid} <span style="color:var(--muted);font-size:11px;">(${x.connection_type})</span></span>
+        </label>`).join('');
       tbody.innerHTML = d.devices.map(x => `
         <tr>
           <td style="font-family:monospace;font-size:12px;">${x.udid}</td>
           <td>${x.name}</td><td>${x.product_type}</td><td>${x.ios_version}</td><td>${x.connection_type}</td>
         </tr>`).join('');
+    }
+
+    function toggleAllDevices() {
+      const cbs = Array.from(document.querySelectorAll('#device-checkboxes input[type="checkbox"]'));
+      const allChecked = cbs.length > 0 && cbs.every(c => c.checked);
+      cbs.forEach(c => c.checked = !allChecked);
     }
 
     function fillRemote(udid, ip) {
@@ -627,9 +642,12 @@
         const res = await fetch('/api/sign', { method: 'POST', body: fd });
         const d = await res.json();
         if (res.ok && d.ok) {
+          const instLines = (d.installed_devices || []).map(r =>
+            r.ok ? `  ✓ ${r.device}: Cài đặt thành công` : `  ✗ ${r.device}: Lỗi (${r.error})`
+          ).join('\n');
           log.innerHTML = `Ký thành công!\nApp: ${d.app_name} (${d.bundle_id})\n` +
             (d.injected_dylibs.length ? `Injected: ${d.injected_dylibs.join(', ')}\n` : '') +
-            (d.installed_device ? `Đã cài lên: ${d.installed_device}\n` : '') +
+            (instLines ? `Kết quả cài đặt (${d.installed_devices.length} máy):\n${instLines}\n` : '') +
             `Tải file đã ký: <a class="dl-link" href="/api/download/${encodeURIComponent(d.output_file)}">${d.output_file}</a>`;
         } else {
           log.textContent = 'Lỗi: ' + (d.detail || JSON.stringify(d));

@@ -254,18 +254,24 @@ class AppleDeveloperPortal:
     def prepare_signing_materials(
         self,
         *,
-        udid: str,
+        udid: str = "",
+        udids: Optional[List[str]] = None,
         bundle_id: str,
         app_name: str,
         certs_dir: Path,
         device_name: str = "MySigner iPhone",
         force_renew: bool = False,
     ) -> SigningMaterials:
-        """One-shot helper: reuse valid local cert/profile when possible, else fetch from Apple Portal."""
+        """One-shot helper: reuse valid local cert/profile covering all UDIDs, else fetch from Apple Portal."""
         from datetime import datetime, timedelta, timezone
         from .signer import parse_mobileprovision
 
-        # Fast-path: check if we already have a valid local .p12 + .mobileprovision for this UDID & bundle
+        target_udids = [u.strip() for u in (udids or ([udid] if udid else [])) if u.strip()]
+        if not target_udids:
+            raise ApplePortalError("Cần ít nhất 1 UDID thiết bị để xin provisioning profile.")
+        target_udids_lower = {u.lower() for u in target_udids}
+
+        # Fast-path: check if we already have a valid local .p12 + .mobileprovision covering ALL target UDIDs
         if not force_renew and certs_dir.is_dir():
             for prov_file in certs_dir.glob("*.mobileprovision"):
                 if bundle_id not in prov_file.stem:
@@ -275,7 +281,8 @@ class AppleDeveloperPortal:
                     p12_candidate = certs_dir / f"{pinfo.team_id}_dev.p12"
                     if not p12_candidate.is_file():
                         continue
-                    if udid.lower() not in {d.lower() for d in pinfo.provisioned_devices}:
+                    prov_udids = {d.lower() for d in pinfo.provisioned_devices}
+                    if not target_udids_lower.issubset(prov_udids):
                         continue
                     exp_dt = datetime.fromisoformat(pinfo.expiration_date)
                     if exp_dt.tzinfo is None:
@@ -296,7 +303,9 @@ class AppleDeveloperPortal:
             raise ApplePortalError("Tài khoản Apple ID này chưa có Team nào.")
         team_id = teams[0].team_id
 
-        self.ensure_device(team_id, udid, device_name=device_name)
+        for idx, u in enumerate(target_udids, start=1):
+            label = device_name if len(target_udids) == 1 else f"{device_name} {idx}"
+            self.ensure_device(team_id, u, device_name=label)
         p12_path, p12_password = self.ensure_development_certificate(team_id, certs_dir)
 
         # Sanitize Bundle ID to Apple's allowed charset (alphanumeric, dots, hyphens)
