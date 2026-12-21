@@ -649,7 +649,14 @@
     });
 
     async function testTelegram() {
-      const res = await fetch('/api/telegram/test', { method: 'POST' });
+      const res = await fetch('/api/telegram/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          telegram_bot_token: document.getElementById('cfg-tg-token').value,
+          telegram_chat_id: document.getElementById('cfg-tg-chat').value,
+        })
+      });
       const d = await res.json();
       alert(d.message || d.detail);
     }

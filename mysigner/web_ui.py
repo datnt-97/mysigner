@@ -56,6 +56,11 @@ class LoginRequest(BaseModel):
     code_2fa: Optional[str] = None
 
 
+class TelegramTestRequest(BaseModel):
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+
+
 class ConfigUpdate(BaseModel):
     zsign_path: Optional[str] = None
     anisette_servers: Optional[List[str]] = None
@@ -441,9 +446,11 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
         return {"ok": True}
 
     @web.post("/api/telegram/test")
-    def api_telegram_test() -> Dict[str, Any]:
+    def api_telegram_test(body: Optional[TelegramTestRequest] = None) -> Dict[str, Any]:
         settings = paths.load_settings()
-        token, chat_id = resolve_telegram_credentials(settings, base_dir=paths.base)
+        saved_token, saved_chat_id = resolve_telegram_credentials(settings, base_dir=paths.base)
+        token = (body.telegram_bot_token.strip() if body and body.telegram_bot_token else "") or saved_token
+        chat_id = (body.telegram_chat_id.strip() if body and body.telegram_chat_id else "") or saved_chat_id
         try:
             send_telegram_message(
                 token,
