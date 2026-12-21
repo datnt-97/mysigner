@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import os
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
@@ -54,6 +54,41 @@ def send_telegram_message(bot_token: str, chat_id: str, text: str, timeout: int 
     )
     if not resp.ok:
         raise TelegramError(f"Telegram API lỗi ({resp.status_code}): {resp.text[:200]}")
+
+
+def fetch_telegram_chat_ids(bot_token: str, timeout: int = 15) -> List[Dict[str, Any]]:
+    """Call Telegram getUpdates to auto-discover recent Chat IDs that messaged this bot."""
+    if not bot_token:
+        raise TelegramError("Vui lòng nhập Telegram Bot Token trước.")
+    url = f"https://api.telegram.org/bot{bot_token}/getUpdates"
+    resp = requests.get(url, timeout=timeout)
+    if not resp.ok:
+        raise TelegramError(f"Telegram API lỗi ({resp.status_code}): {resp.text[:200]}")
+    data = resp.json()
+    if not data.get("ok"):
+        raise TelegramError(f"Telegram trả lỗi: {data}")
+
+    chats: Dict[str, Dict[str, Any]] = {}
+    for upd in data.get("result", []):
+        for key in ("message", "edited_message", "channel_post", "my_chat_member"):
+            obj = upd.get(key)
+            if isinstance(obj, dict) and isinstance(obj.get("chat"), dict):
+                chat = obj["chat"]
+                cid = str(chat.get("id", ""))
+                if cid:
+                    name = (
+                        chat.get("title")
+                        or " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x)
+                        or chat.get("username")
+                        or cid
+                    )
+                    chats[cid] = {
+                        "chat_id": cid,
+                        "name": name,
+                        "username": chat.get("username", ""),
+                        "type": chat.get("type", ""),
+                    }
+    return list(chats.values())
 
 
 def format_expiring_warning(app_name: str, bundle_id: str, udid: str, hours_left: float) -> str:

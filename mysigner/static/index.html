@@ -375,8 +375,11 @@
             <input type="password" id="cfg-tg-token" placeholder="Để trống nếu giữ token cũ hoặc cấu hình trong .env" />
             <div class="row">
               <div>
-                <label>Telegram Chat ID (lấy từ @userinfobot)</label>
-                <input type="text" id="cfg-tg-chat" placeholder="vd: 123456789" />
+                <label>Telegram Chat ID</label>
+                <div class="row">
+                  <input type="text" id="cfg-tg-chat" placeholder="vd: 123456789" />
+                  <button type="button" class="btn btn-secondary" style="flex:0 0 auto;" onclick="fetchTelegramChatId()">Lấy Chat ID</button>
+                </div>
               </div>
               <div>
                 <label>Nhắc lại cảnh báo sau (giờ)</label>
@@ -647,6 +650,24 @@
         loadDoctor();
       }
     });
+
+    async function fetchTelegramChatId() {
+      const res = await fetch('/api/telegram/get-chat-id', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          telegram_bot_token: document.getElementById('cfg-tg-token').value,
+        })
+      });
+      const d = await res.json();
+      if (res.ok && d.ok) {
+        document.getElementById('cfg-tg-chat').value = d.latest_chat_id;
+        const summary = d.chats.map(c => `${c.name}${c.username ? ' (@' + c.username + ')' : ''}: ${c.chat_id}`).join('\n');
+        alert('Đã lấy Chat ID thành công!\n\n' + summary + '\n\n(Đã tự điền Chat ID mới nhất vào ô. Nhớ bấm Lưu Cấu Hình!)');
+      } else {
+        alert(d.detail || 'Không lấy được Chat ID.');
+      }
+    }
 
     async function testTelegram() {
       const res = await fetch('/api/telegram/test', {

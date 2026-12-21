@@ -31,7 +31,7 @@ from .device import (
     probe_remote_device,
 )
 from .ipa import read_ipa_info, safe_extract_ipa
-from .notifier import resolve_telegram_credentials, send_telegram_message
+from .notifier import fetch_telegram_chat_ids, resolve_telegram_credentials, send_telegram_message
 from .security import (
     create_jwt,
     load_dotenv_file,
@@ -462,6 +462,25 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
             return {"ok": True, "message": f"Đã gửi tin nhắn thử tới Telegram (chat_id: {chat_id})!"}
         except Exception as exc:
             logger.error("Telegram test failed: %s", exc)
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @web.post("/api/telegram/get-chat-id")
+    def api_telegram_get_chat_id(body: Optional[TelegramTestRequest] = None) -> Dict[str, Any]:
+        settings = paths.load_settings()
+        saved_token, _ = resolve_telegram_credentials(settings, base_dir=paths.base)
+        token = (body.telegram_bot_token.strip() if body and body.telegram_bot_token else "") or saved_token
+        try:
+            chats = fetch_telegram_chat_ids(token)
+            if not chats:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Chưa thấy tin nhắn nào gửi tới Bot. Hãy mở Telegram, nhắn /start cho Bot của bạn rồi bấm Lấy Chat ID lại!",
+                )
+            return {"ok": True, "chats": chats, "latest_chat_id": chats[-1]["chat_id"]}
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.error("Telegram getUpdates failed: %s", exc)
             raise HTTPException(status_code=400, detail=str(exc))
 
     @web.post("/api/login")
