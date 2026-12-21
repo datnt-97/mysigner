@@ -123,7 +123,7 @@ class InstallationDB:
                     ON CONFLICT(udid) DO UPDATE SET
                         name = CASE WHEN excluded.name != '' THEN excluded.name ELSE devices.name END,
                         ios_version = CASE WHEN excluded.ios_version != '' THEN excluded.ios_version ELSE devices.ios_version END,
-                        remote_host = excluded.remote_host,
+                        remote_host = CASE WHEN excluded.remote_host != '' THEN excluded.remote_host ELSE devices.remote_host END,
                         last_seen = excluded.last_seen
                     """,
                     (udid, name, ios_version, remote_host.strip(), now),
