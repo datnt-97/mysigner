@@ -155,6 +155,20 @@ def test_web_gui_endpoints(tmp_path: Path) -> None:
     from mysigner.web_ui import create_web_app
 
     client = TestClient(create_web_app(base_dir=tmp_path))
+    # Unauthenticated GET / must serve dedicated login page, NOT the dashboard
+    r_login_page = client.get("/")
+    assert r_login_page.status_code == 200
+    assert "Đăng Nhập — MySigner" in r_login_page.text
+    assert "Bắt Đầu Ký IPA" not in r_login_page.text
+    assert client.get("/api/config").status_code == 401
+
+    # First-time password setup issues JWT (HS256)
+    r_setup = client.post("/api/auth/setup", json={"password": "InitAdminPassword123"})
+    assert r_setup.status_code == 200
+    tok = r_setup.json()["access_token"]
+    assert tok.count(".") == 2
+
+    # Authenticated GET / now serves full dashboard
     r_home = client.get("/")
     assert r_home.status_code == 200
     assert "MySigner GUI" in r_home.text
@@ -233,20 +247,33 @@ def test_encrypted_session_and_gui_auth(tmp_path: Path) -> None:
     assert res["ok"] is True
     assert res["apple_id"] == "sec@icloud.com"
 
-    # 2. Web GUI password protection + signed cookie + security headers
+    # 2. Web GUI strict JWT authentication + Bearer header + password change invalidation
     gui_dir = tmp_path / "gui_sec"
     client = TestClient(create_web_app(base_dir=gui_dir))
-    r_set = client.post("/api/auth/set-password", json={"password": "MySecretGuiPassword"})
-    assert r_set.status_code == 200
-    assert r_set.headers["X-Frame-Options"] == "DENY"
-    assert r_set.headers["X-Content-Type-Options"] == "nosniff"
-
-    # Unauthenticated request must be blocked with 401
     assert client.get("/api/config").status_code == 401
-    # Wrong password rejected
-    assert client.post("/api/auth/login", json={"password": "bad"}).status_code == 401
-    # Correct password sets HTTP-only cookie and unlocks API
-    r_login = client.post("/api/auth/login", json={"password": "MySecretGuiPassword"})
+
+    # Initial setup creates password and returns HS256 JWT
+    r_setup = client.post("/api/auth/setup", json={"password": "MySecretGuiPassword"})
+    assert r_setup.status_code == 200
+    assert r_setup.headers["X-Frame-Options"] == "DENY"
+    assert r_setup.headers["X-Content-Type-Options"] == "nosniff"
+    jwt_token = r_setup.json()["access_token"]
+    assert jwt_token.count(".") == 2
+
+    # Second setup attempt must be forbidden
+    assert client.post("/api/auth/setup", json={"password": "AnotherPassword"}).status_code == 403
+
+    # Fresh client without cookies must be blocked, and Bearer JWT must work
+    fresh = TestClient(create_web_app(base_dir=gui_dir))
+    assert fresh.get("/api/config").status_code == 401
+    assert fresh.post("/api/auth/login", json={"password": "bad"}).status_code == 401
+    assert fresh.get("/api/config", headers={"Authorization": f"Bearer {jwt_token}"}).status_code == 200
+
+    # Changing password invalidates old JWT immediately
+    assert client.post("/api/auth/set-password", json={"password": "NewPassword456"}).status_code == 200
+    assert fresh.get("/api/config", headers={"Authorization": f"Bearer {jwt_token}"}).status_code == 401
+
+    # Login with new password works
+    r_login = fresh.post("/api/auth/login", json={"password": "NewPassword456"})
     assert r_login.status_code == 200
-    assert client.get("/api/config").status_code == 200
-    assert client.get("/api/config").json()["gui_password_enabled"] is True
+    assert fresh.get("/api/config").status_code == 200

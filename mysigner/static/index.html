@@ -132,18 +132,6 @@
   </style>
 </head>
 <body>
-  <div id="lock-screen" class="hidden" style="position:fixed;inset:0;background:rgba(11,15,25,0.96);z-index:999;display:grid;place-items:center;padding:20px;">
-    <div class="card" style="width:100%;max-width:380px;">
-      <h2>Khóa Bảo Mật MySigner GUI</h2>
-      <p style="font-size:13px;color:var(--muted);margin-bottom:12px;">Nhập mật khẩu Web GUI để tiếp tục.</p>
-      <form id="gui-unlock-form">
-        <input type="password" id="gui-unlock-pass" required placeholder="Mật khẩu Web GUI" />
-        <button type="submit" class="btn btn-primary btn-full">Mở Khóa</button>
-      </form>
-      <div id="gui-unlock-err" style="color:#fca5a5;font-size:12px;margin-top:8px;"></div>
-    </div>
-  </div>
-
   <div class="container">
     <header>
       <div class="brand">
@@ -157,7 +145,7 @@
         <div class="pill"><span id="dot-zsign" class="dot"></span><span id="lbl-zsign">zsign</span></div>
         <div class="pill"><span id="dot-ani" class="dot"></span><span id="lbl-ani">Anisette</span></div>
         <div class="pill"><span id="dot-usb" class="dot"></span><span id="lbl-usb">USB</span></div>
-        <button id="btn-logout" class="btn btn-secondary hidden" style="padding:4px 10px;font-size:12px;" onclick="guiLogout()">Đăng xuất</button>
+        <button id="btn-logout" class="btn btn-secondary" style="padding:4px 10px;font-size:12px;" onclick="guiLogout()">Đăng xuất</button>
       </div>
     </header>
 
@@ -633,51 +621,17 @@
         body: JSON.stringify({ password: pw })
       });
       const d = await res.json();
-      alert(d.message || d.detail);
+      alert(res.ok ? 'Đã đổi mật khẩu quản trị và cấp JWT mới!' : (d.detail || 'Lỗi đổi mật khẩu'));
       document.getElementById('cfg-gui-pw').value = '';
-      checkAuth();
-    });
-
-    document.getElementById('gui-unlock-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const errBox = document.getElementById('gui-unlock-err');
-      errBox.textContent = '';
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: document.getElementById('gui-unlock-pass').value })
-      });
-      const d = await res.json();
-      if (res.ok && d.ok) {
-        document.getElementById('gui-unlock-pass').value = '';
-        document.getElementById('lock-screen').classList.add('hidden');
-        document.getElementById('btn-logout').classList.remove('hidden');
-        loadDoctor();
-        refreshDevices();
-      } else {
-        errBox.textContent = d.detail || 'Đăng nhập thất bại.';
-      }
     });
 
     async function guiLogout() {
       await fetch('/api/auth/logout', { method: 'POST' });
-      checkAuth();
+      window.location.replace('/');
     }
 
-    async function checkAuth() {
-      const res = await fetch('/api/auth/status');
-      const d = await res.json();
-      document.getElementById('btn-logout').classList.toggle('hidden', !d.password_enabled || !d.authenticated);
-      if (d.password_enabled && !d.authenticated) {
-        document.getElementById('lock-screen').classList.remove('hidden');
-      } else {
-        document.getElementById('lock-screen').classList.add('hidden');
-        loadDoctor();
-        refreshDevices();
-      }
-    }
-
-    checkAuth();
+    loadDoctor();
+    refreshDevices();
   </script>
 </body>
 </html>

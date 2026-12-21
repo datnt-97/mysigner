@@ -106,21 +106,79 @@ def generate_cookie_secret() -> str:
     return secrets.token_hex(32)
 
 
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(data: str) -> bytes:
+    padding = "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(data + padding)
+
+
+def load_or_create_jwt_secret(secret_path: Path) -> str:
+    """Load or generate a persistent 256-bit JWT signing secret (chmod 0600 on POSIX)."""
+    if secret_path.is_file():
+        val = secret_path.read_text(encoding="utf-8").strip()
+        if len(val) >= 32:
+            return val
+    secret_path.parent.mkdir(parents=True, exist_ok=True)
+    val = secrets.token_hex(32)
+    secret_path.write_text(val, encoding="utf-8")
+    chmod_private_file(secret_path)
+    return val
+
+
+def create_jwt(
+    secret: str,
+    subject: str = "admin",
+    ttl_seconds: int = 86400,
+    pwd_version: str = "",
+) -> str:
+    """Create an RFC 7519 HS256 JWT token."""
+    now = int(time.time())
+    header = {"alg": "HS256", "typ": "JWT"}
+    payload = {
+        "sub": subject,
+        "iat": now,
+        "exp": now + ttl_seconds,
+        "jti": secrets.token_hex(8),
+        "ver": pwd_version,
+    }
+    h_b64 = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
+    p_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    signing_input = f"{h_b64}.{p_b64}".encode("ascii")
+    sig = hmac.new(secret.encode("ascii"), signing_input, hashlib.sha256).digest()
+    return f"{h_b64}.{p_b64}.{_b64url_encode(sig)}"
+
+
+def verify_jwt(secret: str, token: str, expected_pwd_version: str = "") -> Dict[str, Any] | None:
+    """Verify an HS256 JWT signature, expiration, and password version claim."""
+    try:
+        parts = token.strip().split(".")
+        if len(parts) != 3:
+            return None
+        h_b64, p_b64, s_b64 = parts
+        header = json.loads(_b64url_decode(h_b64))
+        if header.get("alg") != "HS256" or header.get("typ") != "JWT":
+            return None
+        signing_input = f"{h_b64}.{p_b64}".encode("ascii")
+        expected_sig = hmac.new(secret.encode("ascii"), signing_input, hashlib.sha256).digest()
+        actual_sig = _b64url_decode(s_b64)
+        if not hmac.compare_digest(actual_sig, expected_sig):
+            return None
+        payload = json.loads(_b64url_decode(p_b64))
+        if int(payload.get("exp", 0)) < int(time.time()):
+            return None
+        if expected_pwd_version and not hmac.compare_digest(str(payload.get("ver", "")), expected_pwd_version):
+            return None
+        return payload
+    except Exception:
+        return None
+
+
 def sign_auth_cookie(secret: str, ttl_seconds: int = 86400) -> str:
-    exp = int(time.time()) + ttl_seconds
-    nonce = secrets.token_hex(8)
-    msg = f"{exp}.{nonce}".encode("ascii")
-    sig = hmac.new(secret.encode("ascii"), msg, hashlib.sha256).hexdigest()
-    return f"{exp}.{nonce}.{sig}"
+    return create_jwt(secret, ttl_seconds=ttl_seconds)
 
 
 def verify_auth_cookie(secret: str, token: str) -> bool:
-    try:
-        exp_s, nonce, sig = token.split(".", 2)
-        if int(exp_s) < int(time.time()):
-            return False
-        msg = f"{exp_s}.{nonce}".encode("ascii")
-        expected = hmac.new(secret.encode("ascii"), msg, hashlib.sha256).hexdigest()
-        return hmac.compare_digest(sig, expected)
-    except Exception:
-        return False
+    return verify_jwt(secret, token) is not None

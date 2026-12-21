@@ -29,10 +29,10 @@ from .device import (
 )
 from .ipa import read_ipa_info, safe_extract_ipa
 from .security import (
-    generate_cookie_secret,
+    create_jwt,
     hash_password,
-    sign_auth_cookie,
-    verify_auth_cookie,
+    load_or_create_jwt_secret,
+    verify_jwt,
     verify_password,
 )
 from .session_bundle import export_session_bundle, import_session_bundle
@@ -40,8 +40,9 @@ from .signer import find_zsign, sign_ipa as run_sign_ipa
 
 
 STATIC_DIR = Path(__file__).parent / "static"
-AUTH_COOKIE_NAME = "mysigner_auth"
-PUBLIC_API_PATHS = {"/api/auth/status", "/api/auth/login", "/api/auth/logout"}
+AUTH_COOKIE_NAME = "mysigner_jwt"
+JWT_TTL_SECONDS = 86400
+PUBLIC_API_PATHS = {"/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/logout"}
 
 
 class LoginRequest(BaseModel):
@@ -77,27 +78,64 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
     paths = AppPaths(base_dir=base_dir)
     paths.ensure_dirs()
     db = InstallationDB(paths.db_path, paths.cache_dir)
-    cookie_secret = generate_cookie_secret()
+    jwt_secret = load_or_create_jwt_secret(paths.base / ".jwt_secret")
     failed_attempts: Dict[str, List[float]] = defaultdict(list)
 
     def _effective_password_hash() -> str:
         env_pw = os.environ.get("MYSIGNER_GUI_PASSWORD", "").strip()
         if env_pw:
-            return hash_password(env_pw) if not env_pw.startswith("pbkdf2_sha256$") else env_pw
+            return env_pw
         return paths.load_settings().gui_password_hash
+
+    def _pwd_version(pw_hash: str) -> str:
+        import hashlib
+        return hashlib.sha256(pw_hash.encode("utf-8")).hexdigest()[:16] if pw_hash else ""
+
+    def _extract_jwt(request: Request) -> str:
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            return auth_header[7:].strip()
+        return request.cookies.get(AUTH_COOKIE_NAME, "")
 
     def _is_authenticated(request: Request) -> bool:
         pw_hash = _effective_password_hash()
         if not pw_hash:
-            return True
-        tok = request.cookies.get(AUTH_COOKIE_NAME, "")
-        return bool(tok and verify_auth_cookie(cookie_secret, tok))
+            return False  # Require first-time password setup before accessing dashboard/API
+        token = _extract_jwt(request)
+        if not token:
+            return False
+        return verify_jwt(jwt_secret, token, expected_pwd_version=_pwd_version(pw_hash)) is not None
+
+    def _issue_jwt_response(pw_hash: str) -> JSONResponse:
+        token = create_jwt(
+            jwt_secret,
+            subject="admin",
+            ttl_seconds=JWT_TTL_SECONDS,
+            pwd_version=_pwd_version(pw_hash),
+        )
+        resp = JSONResponse(
+            {
+                "ok": True,
+                "access_token": token,
+                "token_type": "bearer",
+                "expires_in": JWT_TTL_SECONDS,
+            }
+        )
+        resp.set_cookie(
+            key=AUTH_COOKIE_NAME,
+            value=token,
+            httponly=True,
+            samesite="strict",
+            max_age=JWT_TTL_SECONDS,
+        )
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @web.middleware("http")
     async def security_middleware(request: Request, call_next: Any) -> Response:
         if request.url.path.startswith("/api/") and request.url.path not in PUBLIC_API_PATHS:
             if not _is_authenticated(request):
-                return JSONResponse(status_code=401, content={"detail": "Cần đăng nhập Web GUI."})
+                return JSONResponse(status_code=401, content={"detail": "Yêu cầu đăng nhập JWT."})
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
@@ -108,6 +146,18 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
     def api_auth_status(request: Request) -> Dict[str, Any]:
         pw_enabled = bool(_effective_password_hash())
         return {"password_enabled": pw_enabled, "authenticated": _is_authenticated(request)}
+
+    @web.post("/api/auth/setup")
+    def api_auth_setup(body: GuiPasswordRequest) -> Response:
+        """One-time initial admin password setup when no password has been configured yet."""
+        if _effective_password_hash():
+            raise HTTPException(status_code=403, detail="Mật khẩu quản trị đã được thiết lập. Vui lòng đăng nhập.")
+        if len(body.password) < 6:
+            raise HTTPException(status_code=400, detail="Mật khẩu phải có ít nhất 6 ký tự.")
+        settings = paths.load_settings()
+        settings.gui_password_hash = hash_password(body.password)
+        paths.save_settings(settings)
+        return _issue_jwt_response(settings.gui_password_hash)
 
     @web.post("/api/auth/login")
     def api_auth_login(body: GuiPasswordRequest, request: Request) -> Response:
@@ -120,29 +170,22 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
 
         env_pw = os.environ.get("MYSIGNER_GUI_PASSWORD", "").strip()
         stored_hash = paths.load_settings().gui_password_hash
+        if not env_pw and not stored_hash:
+            raise HTTPException(status_code=400, detail="Chưa thiết lập mật khẩu quản trị. Hãy tạo mật khẩu lần đầu.")
+
         ok = False
+        active_hash = env_pw or stored_hash
         if env_pw:
             ok = verify_password(body.password, env_pw) if env_pw.startswith("pbkdf2_sha256$") else (body.password == env_pw)
-        elif stored_hash:
-            ok = verify_password(body.password, stored_hash)
         else:
-            ok = True
+            ok = verify_password(body.password, stored_hash)
 
         if not ok:
             failed_attempts[client_ip].append(now)
-            raise HTTPException(status_code=401, detail="Sai mật khẩu Web GUI.")
+            raise HTTPException(status_code=401, detail="Sai mật khẩu đăng nhập.")
 
         failed_attempts[client_ip].clear()
-        token = sign_auth_cookie(cookie_secret)
-        resp = JSONResponse({"ok": True})
-        resp.set_cookie(
-            key=AUTH_COOKIE_NAME,
-            value=token,
-            httponly=True,
-            samesite="strict",
-            max_age=86400,
-        )
-        return resp
+        return _issue_jwt_response(active_hash)
 
     @web.post("/api/auth/logout")
     def api_auth_logout() -> Response:
@@ -151,22 +194,22 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
         return resp
 
     @web.post("/api/auth/set-password")
-    def api_auth_set_password(body: GuiPasswordRequest) -> Dict[str, Any]:
-        settings = paths.load_settings()
-        if not body.password.strip():
-            settings.gui_password_hash = ""
-            paths.save_settings(settings)
-            return {"ok": True, "message": "Đã tắt mật khẩu bảo vệ Web GUI."}
+    def api_auth_set_password(body: GuiPasswordRequest) -> Response:
         if len(body.password) < 6:
-            raise HTTPException(status_code=400, detail="Mật khẩu Web GUI nên có ít nhất 6 ký tự.")
+            raise HTTPException(status_code=400, detail="Mật khẩu mới phải có ít nhất 6 ký tự.")
+        settings = paths.load_settings()
         settings.gui_password_hash = hash_password(body.password)
         paths.save_settings(settings)
-        return {"ok": True, "message": "Đã bật mật khẩu bảo vệ Web GUI (PBKDF2-HMAC-SHA256)."}
+        resp = _issue_jwt_response(settings.gui_password_hash)
+        return resp
 
     @web.get("/", response_class=HTMLResponse)
-    def index() -> HTMLResponse:
+    def index(request: Request) -> HTMLResponse:
+        if not _is_authenticated(request):
+            login_html = (STATIC_DIR / "login.html").read_text(encoding="utf-8")
+            return HTMLResponse(content=login_html, headers={"Cache-Control": "no-store"})
         html_path = STATIC_DIR / "index.html"
-        return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
+        return HTMLResponse(content=html_path.read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
 
     @web.get("/api/doctor")
     def api_doctor() -> Dict[str, Any]:
