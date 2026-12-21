@@ -154,7 +154,9 @@ def test_web_gui_endpoints(tmp_path: Path) -> None:
     from fastapi.testclient import TestClient
     from mysigner.web_ui import create_web_app
 
+    (tmp_path / ".env").write_text("MYSIGNER_ADMIN_USER=admin\nMYSIGNER_ADMIN_PASSWORD=InitAdminPassword123\n", encoding="utf-8")
     client = TestClient(create_web_app(base_dir=tmp_path))
+
     # Unauthenticated GET / must serve dedicated login page, NOT the dashboard
     r_login_page = client.get("/")
     assert r_login_page.status_code == 200
@@ -162,11 +164,15 @@ def test_web_gui_endpoints(tmp_path: Path) -> None:
     assert "Bắt Đầu Ký IPA" not in r_login_page.text
     assert client.get("/api/config").status_code == 401
 
-    # First-time password setup issues JWT (HS256)
-    r_setup = client.post("/api/auth/setup", json={"password": "InitAdminPassword123"})
-    assert r_setup.status_code == 200
-    tok = r_setup.json()["access_token"]
+    # Login with .env username + password issues JWT (HS256)
+    r_login = client.post("/api/auth/login", json={"username": "admin", "password": "InitAdminPassword123"})
+    assert r_login.status_code == 200
+    tok = r_login.json()["access_token"]
     assert tok.count(".") == 2
+
+    # UI password creation/change endpoints must NOT exist (even when authenticated)
+    assert client.post("/api/auth/setup", json={"password": "abc123456"}).status_code == 404
+    assert client.post("/api/auth/set-password", json={"password": "abc123456"}).status_code == 404
 
     # Authenticated GET / now serves full dashboard
     r_home = client.get("/")
@@ -247,33 +253,39 @@ def test_encrypted_session_and_gui_auth(tmp_path: Path) -> None:
     assert res["ok"] is True
     assert res["apple_id"] == "sec@icloud.com"
 
-    # 2. Web GUI strict JWT authentication + Bearer header + password change invalidation
+    # 2. Web GUI strict .env JWT authentication + Bearer header + .env change invalidation
+    from mysigner.security import hash_password
+
     gui_dir = tmp_path / "gui_sec"
+    gui_dir.mkdir(parents=True, exist_ok=True)
+    pw_hash = hash_password("MySecretGuiPassword")
+    (gui_dir / ".env").write_text(
+        f"MYSIGNER_ADMIN_USER=datnt\nMYSIGNER_ADMIN_PASSWORD={pw_hash}\n",
+        encoding="utf-8",
+    )
+
     client = TestClient(create_web_app(base_dir=gui_dir))
     assert client.get("/api/config").status_code == 401
+    assert client.post("/api/auth/login", json={"username": "datnt", "password": "bad"}).status_code == 401
+    assert client.post("/api/auth/login", json={"username": "wrong", "password": "MySecretGuiPassword"}).status_code == 401
 
-    # Initial setup creates password and returns HS256 JWT
-    r_setup = client.post("/api/auth/setup", json={"password": "MySecretGuiPassword"})
-    assert r_setup.status_code == 200
-    assert r_setup.headers["X-Frame-Options"] == "DENY"
-    assert r_setup.headers["X-Content-Type-Options"] == "nosniff"
-    jwt_token = r_setup.json()["access_token"]
+    r_login = client.post("/api/auth/login", json={"username": "datnt", "password": "MySecretGuiPassword"})
+    assert r_login.status_code == 200
+    assert r_login.headers["X-Frame-Options"] == "DENY"
+    assert r_login.headers["X-Content-Type-Options"] == "nosniff"
+    jwt_token = r_login.json()["access_token"]
     assert jwt_token.count(".") == 2
-
-    # Second setup attempt must be forbidden
-    assert client.post("/api/auth/setup", json={"password": "AnotherPassword"}).status_code == 403
 
     # Fresh client without cookies must be blocked, and Bearer JWT must work
     fresh = TestClient(create_web_app(base_dir=gui_dir))
     assert fresh.get("/api/config").status_code == 401
-    assert fresh.post("/api/auth/login", json={"password": "bad"}).status_code == 401
     assert fresh.get("/api/config", headers={"Authorization": f"Bearer {jwt_token}"}).status_code == 200
 
-    # Changing password invalidates old JWT immediately
-    assert client.post("/api/auth/set-password", json={"password": "NewPassword456"}).status_code == 200
+    # Updating password in .env invalidates old JWT immediately
+    (gui_dir / ".env").write_text(
+        "MYSIGNER_ADMIN_USER=datnt\nMYSIGNER_ADMIN_PASSWORD=NewPassword456\n",
+        encoding="utf-8",
+    )
     assert fresh.get("/api/config", headers={"Authorization": f"Bearer {jwt_token}"}).status_code == 401
-
-    # Login with new password works
-    r_login = fresh.post("/api/auth/login", json={"password": "NewPassword456"})
-    assert r_login.status_code == 200
+    assert fresh.post("/api/auth/login", json={"username": "datnt", "password": "NewPassword456"}).status_code == 200
     assert fresh.get("/api/config").status_code == 200

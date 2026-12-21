@@ -25,7 +25,7 @@ from .device import (
     probe_remote_device,
 )
 from .ipa import read_ipa_info, safe_extract_ipa
-from .security import hash_password
+from .security import hash_password, load_env_accounts
 from .session_bundle import export_session_bundle, import_session_bundle
 from .signer import find_zsign, parse_mobileprovision, sign_ipa as run_sign_ipa
 
@@ -67,13 +67,10 @@ def gui(
     from .web_ui import create_web_app
 
     paths, _ = _ctx()
-    settings = paths.load_settings()
-    if host not in ("127.0.0.1", "localhost", "::1") and not (
-        settings.gui_password_hash or os.environ.get("MYSIGNER_GUI_PASSWORD")
-    ):
+    if not load_env_accounts(paths.base):
         console.print(
-            "[bold yellow]CẢNH BÁO BẢO MẬT:[/bold yellow] Bạn đang mở Web GUI trên địa chỉ mạng ngoài "
-            f"({host}) mà CHƯA đặt mật khẩu! Hãy chạy `mysigner set-gui-password` hoặc bind vào IP Tailscale."
+            "[bold yellow]LƯU Ý:[/bold yellow] Chưa có tài khoản trong `~/.mysigner/.env` (hoặc `./.env`). "
+            "Hãy tạo file `.env` với `MYSIGNER_ADMIN_USER` và `MYSIGNER_ADMIN_PASSWORD` để đăng nhập Web GUI."
         )
 
     url = f"http://{host}:{port}"
@@ -84,19 +81,15 @@ def gui(
     uvicorn.run(create_web_app(), host=host, port=port, log_level="warning")
 
 
-@app.command(name="set-gui-password")
-def set_gui_password(
-    password: str = typer.Option(..., "--password", "-p", prompt=True, hide_input=True, confirmation_prompt=True, help="Mật khẩu bảo vệ Web GUI"),
+@app.command(name="hash-password")
+def hash_password_cmd(
+    password: str = typer.Option(..., "--password", "-p", prompt=True, hide_input=True, confirmation_prompt=True, help="Mật khẩu cần băm để dán vào file .env"),
 ) -> None:
-    """Đặt mật khẩu bảo vệ giao diện Web GUI (băm bằng PBKDF2-HMAC-SHA256)."""
+    """Tạo chuỗi băm PBKDF2-HMAC-SHA256 để dán vào MYSIGNER_ADMIN_PASSWORD trong file .env."""
     if len(password) < 6:
         console.print("[red]Mật khẩu phải có ít nhất 6 ký tự.[/red]")
         raise typer.Exit(code=1)
-    paths, _ = _ctx()
-    settings = paths.load_settings()
-    settings.gui_password_hash = hash_password(password)
-    paths.save_settings(settings)
-    console.print("[green]Đã bật mật khẩu bảo vệ Web GUI thành công![/green]")
+    console.print(hash_password(password))
 
 
 @app.command()

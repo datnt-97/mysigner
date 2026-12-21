@@ -15,6 +15,7 @@
       --accent: #4f8cff;
       --accent-hover: #3b76e8;
       --err: #fca5a5;
+      --warn: #fcd34d;
       --ok: #86efac;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -44,14 +45,19 @@
     }
     h1 { font-size: 19px; font-weight: 700; }
     p.sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
-    .badge {
-      display: inline-block; font-size: 11px; font-weight: 600;
-      padding: 3px 9px; border-radius: 999px;
-      background: rgba(79, 140, 255, 0.15); color: #93c5fd;
+    .notice {
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: var(--warn);
+      font-size: 12px;
+      padding: 10px 12px;
+      border-radius: 9px;
       margin-bottom: 14px;
+      line-height: 1.5;
     }
+    code { font-family: Consolas, monospace; background: rgba(0,0,0,0.3); padding: 1px 4px; border-radius: 4px; }
     label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; margin-top: 12px; }
-    input[type="password"] {
+    input[type="text"], input[type="password"] {
       width: 100%; padding: 10px 12px; border-radius: 9px;
       border: 1px solid var(--border); background: var(--card-2); color: var(--text);
       font-size: 14px; outline: none;
@@ -75,20 +81,21 @@
       <div class="logo">MS</div>
       <div>
         <h1>MySigner</h1>
-        <p class="sub">Bảo vệ truy cập bằng JWT (HS256)</p>
+        <p class="sub">Đăng nhập bảo mật bằng JWT (HS256)</p>
       </div>
     </div>
 
-    <span id="mode-badge" class="badge">Xác thực quản trị</span>
+    <div id="env-warning" class="notice hidden">
+      Server chưa có file <code>~/.mysigner/.env</code>.<br />
+      Hãy tạo file <code>.env</code> chứa <code>MYSIGNER_ADMIN_USER</code> và <code>MYSIGNER_ADMIN_PASSWORD</code> trên server rồi tải lại trang.
+    </div>
 
     <form id="auth-form">
-      <label id="pw-label">Mật khẩu đăng nhập</label>
-      <input type="password" id="pw" required autocomplete="current-password" placeholder="Nhập mật khẩu..." autofocus />
+      <label>Tài khoản</label>
+      <input type="text" id="username" required autocomplete="username" placeholder="admin" autofocus />
 
-      <div id="confirm-wrap" class="hidden">
-        <label>Nhập lại mật khẩu (lần đầu thiết lập)</label>
-        <input type="password" id="pw-confirm" autocomplete="new-password" placeholder="Xác nhận mật khẩu (tối thiểu 6 ký tự)..." />
-      </div>
+      <label>Mật khẩu</label>
+      <input type="password" id="password" required autocomplete="current-password" placeholder="Nhập mật khẩu..." />
 
       <button id="submit-btn" type="submit">Đăng Nhập</button>
       <div id="msg" class="msg"></div>
@@ -96,8 +103,6 @@
   </div>
 
   <script>
-    let needsSetup = false;
-
     async function init() {
       const res = await fetch('/api/auth/status');
       const d = await res.json();
@@ -105,12 +110,9 @@
         window.location.replace('/');
         return;
       }
-      needsSetup = !d.password_enabled;
-      if (needsSetup) {
-        document.getElementById('mode-badge').textContent = 'Thiết lập mật khẩu lần đầu';
-        document.getElementById('pw-label').textContent = 'Tạo mật khẩu quản trị (tối thiểu 6 ký tự)';
-        document.getElementById('confirm-wrap').classList.remove('hidden');
-        document.getElementById('submit-btn').textContent = 'Tạo Mật Khẩu & Vào Hệ Thống';
+      if (!d.configured) {
+        document.getElementById('env-warning').classList.remove('hidden');
+        document.getElementById('submit-btn').disabled = true;
       }
     }
 
@@ -118,23 +120,17 @@
       e.preventDefault();
       const btn = document.getElementById('submit-btn');
       const msg = document.getElementById('msg');
-      const pw = document.getElementById('pw').value;
       msg.className = 'msg';
       msg.textContent = '';
-
-      if (needsSetup) {
-        const confirmPw = document.getElementById('pw-confirm').value;
-        if (pw.length < 6) { msg.textContent = 'Mật khẩu phải có ít nhất 6 ký tự.'; return; }
-        if (pw !== confirmPw) { msg.textContent = 'Mật khẩu xác nhận không khớp.'; return; }
-      }
-
       btn.disabled = true;
       try {
-        const endpoint = needsSetup ? '/api/auth/setup' : '/api/auth/login';
-        const res = await fetch(endpoint, {
+        const res = await fetch('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ password: pw })
+          body: JSON.stringify({
+            username: document.getElementById('username').value.trim(),
+            password: document.getElementById('password').value
+          })
         });
         const d = await res.json();
         if (res.ok && d.access_token) {

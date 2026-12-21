@@ -102,6 +102,67 @@ def decrypt_json_payload(envelope: Dict[str, Any], password: str) -> Dict[str, A
         raise ValueError("Giải mã thất bại: sai mật khẩu hoặc file bị hỏng.") from exc
 
 
+def load_dotenv_file(env_path: Path) -> Dict[str, str]:
+    """Parse a simple KEY=VALUE .env file without external dependencies."""
+    result: Dict[str, str] = {}
+    if not env_path.is_file():
+        return result
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if key:
+            result[key] = val
+    return result
+
+
+def load_env_accounts(base_dir: Path) -> Dict[str, str]:
+    """
+    Load Web GUI accounts (username -> password or pbkdf2_sha256 hash) from:
+      1. Process environment variables
+      2. <base_dir>/.env (e.g. ~/.mysigner/.env)
+      3. Current working directory .env (e.g. ~/mysigner/.env)
+    """
+    merged: Dict[str, str] = {}
+    for candidate in (Path.cwd() / ".env", base_dir / ".env"):
+        merged.update(load_dotenv_file(candidate))
+    for k in ("MYSIGNER_ADMIN_USER", "MYSIGNER_ADMIN_PASSWORD", "MYSIGNER_ACCOUNTS", "MYSIGNER_JWT_SECRET"):
+        if os.environ.get(k):
+            merged[k] = os.environ[k]
+
+    accounts: Dict[str, str] = {}
+    multi = merged.get("MYSIGNER_ACCOUNTS", "").strip()
+    if multi:
+        for pair in multi.split(","):
+            if ":" in pair:
+                u, p = pair.split(":", 1)
+                u, p = u.strip(), p.strip()
+                if u and p:
+                    accounts[u] = p
+
+    admin_pw = merged.get("MYSIGNER_ADMIN_PASSWORD", "").strip()
+    if admin_pw:
+        admin_user = merged.get("MYSIGNER_ADMIN_USER", "admin").strip() or "admin"
+        accounts[admin_user] = admin_pw
+
+    return accounts
+
+
+def verify_env_credential(username: str, password: str, accounts: Dict[str, str]) -> bool:
+    """Verify username & password against env-loaded accounts (supports plaintext or PBKDF2 hash)."""
+    stored = accounts.get(username.strip())
+    if not stored:
+        return False
+    if stored.startswith("pbkdf2_sha256$"):
+        return verify_password(password, stored)
+    return hmac.compare_digest(password.encode("utf-8"), stored.encode("utf-8"))
+
+
 def generate_cookie_secret() -> str:
     return secrets.token_hex(32)
 

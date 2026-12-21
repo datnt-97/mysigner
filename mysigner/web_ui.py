@@ -30,10 +30,11 @@ from .device import (
 from .ipa import read_ipa_info, safe_extract_ipa
 from .security import (
     create_jwt,
-    hash_password,
+    load_dotenv_file,
+    load_env_accounts,
     load_or_create_jwt_secret,
+    verify_env_credential,
     verify_jwt,
-    verify_password,
 )
 from .session_bundle import export_session_bundle, import_session_bundle
 from .signer import find_zsign, sign_ipa as run_sign_ipa
@@ -42,7 +43,7 @@ from .signer import find_zsign, sign_ipa as run_sign_ipa
 STATIC_DIR = Path(__file__).parent / "static"
 AUTH_COOKIE_NAME = "mysigner_jwt"
 JWT_TTL_SECONDS = 86400
-PUBLIC_API_PATHS = {"/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/logout"}
+PUBLIC_API_PATHS = {"/api/auth/status", "/api/auth/login", "/api/auth/logout"}
 
 
 class LoginRequest(BaseModel):
@@ -64,7 +65,8 @@ class RemoteDeviceRequest(BaseModel):
     name: str = ""
 
 
-class GuiPasswordRequest(BaseModel):
+class GuiLoginRequest(BaseModel):
+    username: str
     password: str
 
 
@@ -78,18 +80,22 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
     paths = AppPaths(base_dir=base_dir)
     paths.ensure_dirs()
     db = InstallationDB(paths.db_path, paths.cache_dir)
-    jwt_secret = load_or_create_jwt_secret(paths.base / ".jwt_secret")
+
+    env_vals = {**load_dotenv_file(Path.cwd() / ".env"), **load_dotenv_file(paths.base / ".env")}
+    jwt_secret = (
+        os.environ.get("MYSIGNER_JWT_SECRET", "").strip()
+        or env_vals.get("MYSIGNER_JWT_SECRET", "").strip()
+        or load_or_create_jwt_secret(paths.base / ".jwt_secret")
+    )
     failed_attempts: Dict[str, List[float]] = defaultdict(list)
 
-    def _effective_password_hash() -> str:
-        env_pw = os.environ.get("MYSIGNER_GUI_PASSWORD", "").strip()
-        if env_pw:
-            return env_pw
-        return paths.load_settings().gui_password_hash
+    def _accounts() -> Dict[str, str]:
+        return load_env_accounts(paths.base)
 
-    def _pwd_version(pw_hash: str) -> str:
+    def _accounts_version(accounts: Dict[str, str]) -> str:
         import hashlib
-        return hashlib.sha256(pw_hash.encode("utf-8")).hexdigest()[:16] if pw_hash else ""
+        raw = "|".join(f"{k}:{accounts[k]}" for k in sorted(accounts))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16] if raw else ""
 
     def _extract_jwt(request: Request) -> str:
         auth_header = request.headers.get("authorization", "")
@@ -97,25 +103,33 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
             return auth_header[7:].strip()
         return request.cookies.get(AUTH_COOKIE_NAME, "")
 
-    def _is_authenticated(request: Request) -> bool:
-        pw_hash = _effective_password_hash()
-        if not pw_hash:
-            return False  # Require first-time password setup before accessing dashboard/API
+    def _current_user(request: Request) -> Optional[str]:
+        accounts = _accounts()
+        if not accounts:
+            return None
         token = _extract_jwt(request)
         if not token:
-            return False
-        return verify_jwt(jwt_secret, token, expected_pwd_version=_pwd_version(pw_hash)) is not None
+            return None
+        payload = verify_jwt(jwt_secret, token, expected_pwd_version=_accounts_version(accounts))
+        if not payload:
+            return None
+        sub = str(payload.get("sub", ""))
+        return sub if sub in accounts else None
 
-    def _issue_jwt_response(pw_hash: str) -> JSONResponse:
+    def _is_authenticated(request: Request) -> bool:
+        return _current_user(request) is not None
+
+    def _issue_jwt_response(username: str, accounts: Dict[str, str]) -> JSONResponse:
         token = create_jwt(
             jwt_secret,
-            subject="admin",
+            subject=username,
             ttl_seconds=JWT_TTL_SECONDS,
-            pwd_version=_pwd_version(pw_hash),
+            pwd_version=_accounts_version(accounts),
         )
         resp = JSONResponse(
             {
                 "ok": True,
+                "username": username,
                 "access_token": token,
                 "token_type": "bearer",
                 "expires_in": JWT_TTL_SECONDS,
@@ -144,23 +158,16 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
 
     @web.get("/api/auth/status")
     def api_auth_status(request: Request) -> Dict[str, Any]:
-        pw_enabled = bool(_effective_password_hash())
-        return {"password_enabled": pw_enabled, "authenticated": _is_authenticated(request)}
-
-    @web.post("/api/auth/setup")
-    def api_auth_setup(body: GuiPasswordRequest) -> Response:
-        """One-time initial admin password setup when no password has been configured yet."""
-        if _effective_password_hash():
-            raise HTTPException(status_code=403, detail="Mật khẩu quản trị đã được thiết lập. Vui lòng đăng nhập.")
-        if len(body.password) < 6:
-            raise HTTPException(status_code=400, detail="Mật khẩu phải có ít nhất 6 ký tự.")
-        settings = paths.load_settings()
-        settings.gui_password_hash = hash_password(body.password)
-        paths.save_settings(settings)
-        return _issue_jwt_response(settings.gui_password_hash)
+        accounts = _accounts()
+        user = _current_user(request)
+        return {
+            "configured": bool(accounts),
+            "authenticated": user is not None,
+            "username": user or "",
+        }
 
     @web.post("/api/auth/login")
-    def api_auth_login(body: GuiPasswordRequest, request: Request) -> Response:
+    def api_auth_login(body: GuiLoginRequest, request: Request) -> Response:
         client_ip = request.client.host if request.client else "unknown"
         now = time.time()
         recent = [t for t in failed_attempts[client_ip] if now - t < 60]
@@ -168,39 +175,24 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
         if len(recent) >= 5:
             raise HTTPException(status_code=429, detail="Quá nhiều lần nhập sai. Vui lòng thử lại sau 1 phút.")
 
-        env_pw = os.environ.get("MYSIGNER_GUI_PASSWORD", "").strip()
-        stored_hash = paths.load_settings().gui_password_hash
-        if not env_pw and not stored_hash:
-            raise HTTPException(status_code=400, detail="Chưa thiết lập mật khẩu quản trị. Hãy tạo mật khẩu lần đầu.")
+        accounts = _accounts()
+        if not accounts:
+            raise HTTPException(
+                status_code=503,
+                detail="Chưa cấu hình tài khoản trong file .env (tạo ~/.mysigner/.env với MYSIGNER_ADMIN_USER và MYSIGNER_ADMIN_PASSWORD).",
+            )
 
-        ok = False
-        active_hash = env_pw or stored_hash
-        if env_pw:
-            ok = verify_password(body.password, env_pw) if env_pw.startswith("pbkdf2_sha256$") else (body.password == env_pw)
-        else:
-            ok = verify_password(body.password, stored_hash)
-
-        if not ok:
+        if not verify_env_credential(body.username, body.password, accounts):
             failed_attempts[client_ip].append(now)
-            raise HTTPException(status_code=401, detail="Sai mật khẩu đăng nhập.")
+            raise HTTPException(status_code=401, detail="Sai tài khoản hoặc mật khẩu.")
 
         failed_attempts[client_ip].clear()
-        return _issue_jwt_response(active_hash)
+        return _issue_jwt_response(body.username.strip(), accounts)
 
     @web.post("/api/auth/logout")
     def api_auth_logout() -> Response:
         resp = JSONResponse({"ok": True})
         resp.delete_cookie(AUTH_COOKIE_NAME)
-        return resp
-
-    @web.post("/api/auth/set-password")
-    def api_auth_set_password(body: GuiPasswordRequest) -> Response:
-        if len(body.password) < 6:
-            raise HTTPException(status_code=400, detail="Mật khẩu mới phải có ít nhất 6 ký tự.")
-        settings = paths.load_settings()
-        settings.gui_password_hash = hash_password(body.password)
-        paths.save_settings(settings)
-        resp = _issue_jwt_response(settings.gui_password_hash)
         return resp
 
     @web.get("/", response_class=HTMLResponse)

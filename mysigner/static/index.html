@@ -342,14 +342,6 @@
             </div>
             <button type="submit" class="btn btn-primary btn-full">Lưu Cấu Hình</button>
           </form>
-
-          <hr style="border:0;border-top:1px solid var(--border);margin:16px 0;" />
-          <h2 style="font-size:14px;">Bảo mật Web GUI (Mật khẩu đăng nhập)</h2>
-          <form id="gui-pw-form">
-            <label>Mật khẩu mới (tối thiểu 6 ký tự; để trống để tắt khóa)</label>
-            <input type="password" id="cfg-gui-pw" placeholder="Nhập mật khẩu bảo vệ Web GUI..." />
-            <button type="submit" class="btn btn-secondary btn-full">Cập Nhật Mật Khẩu Web GUI</button>
-          </form>
         </div>
 
         <div class="card">
@@ -611,19 +603,6 @@
       a.click();
       URL.revokeObjectURL(url);
     }
-
-    document.getElementById('gui-pw-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const pw = document.getElementById('cfg-gui-pw').value;
-      const res = await fetch('/api/auth/set-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: pw })
-      });
-      const d = await res.json();
-      alert(res.ok ? 'Đã đổi mật khẩu quản trị và cấp JWT mới!' : (d.detail || 'Lỗi đổi mật khẩu'));
-      document.getElementById('cfg-gui-pw').value = '';
-    });
 
     async function guiLogout() {
       await fetch('/api/auth/logout', { method: 'POST' });
