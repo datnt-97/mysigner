@@ -1,0 +1,30 @@
+# Python & virtualenv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Sensitive credentials, sessions, certificates, pairings & local state (NEVER COMMIT!)
+*.mysigner-session.json
+*session*.json
+adi_v3.json
+settings.json
+*.p12
+*.key
+*.pem
+*.csr
+*.mobileprovision
+*.plist
+*.db
+*.sqlite*
+*.log
+
+# Binaries & IPA/tweak artifacts
+*.exe
+*.ipa
+*.dylib
+*.tar.gz
+*.zip
