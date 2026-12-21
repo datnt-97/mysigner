@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from . import __version__
 from .anisette import RemoteAnisetteClient
-from .apple_auth import AppleSession, authenticate_apple_id
+from .apple_auth import AppleSession, authenticate_apple_id, ensure_valid_session
 from .apple_portal import AppleDeveloperPortal
 from .config import AppPaths
 from .daemon import AutoRefreshDaemon, set_windows_autostart
@@ -562,9 +562,15 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
             if mode == "apple_id":
                 if not apple_id.strip():
                     raise HTTPException(status_code=400, detail="Vui lòng chọn hoặc nhập Apple ID đã đăng nhập.")
-                session = AppleSession.load(paths.sessions_dir / f"{apple_id.strip()}.json")
-                if session is None:
-                    raise HTTPException(status_code=400, detail=f"Chưa đăng nhập Apple ID: {apple_id}")
+                anisette = RemoteAnisetteClient(
+                    settings.anisette_servers, state_path=paths.base / "adi_v3.json"
+                )
+                try:
+                    session = ensure_valid_session(
+                        apple_id.strip(), paths.sessions_dir, paths.base, anisette
+                    )
+                except Exception as exc:
+                    raise HTTPException(status_code=400, detail=str(exc))
                 if not target_udids:
                     try:
                         devs = device_list_devices()
@@ -574,14 +580,28 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
                 if not target_udids:
                     raise HTTPException(status_code=400, detail="Hãy chọn ít nhất 1 thiết bị iOS (USB hoặc Remote VPN).")
 
-                anisette = RemoteAnisetteClient(settings.anisette_servers)
                 portal = AppleDeveloperPortal(session, anisette)
-                materials = portal.prepare_signing_materials(
-                    udids=target_udids,
-                    bundle_id=effective_bundle or orig_info.bundle_id,
-                    app_name=app_name.strip() or orig_info.display_name,
-                    certs_dir=paths.certs_dir,
-                )
+                try:
+                    materials = portal.prepare_signing_materials(
+                        udids=target_udids,
+                        bundle_id=effective_bundle or orig_info.bundle_id,
+                        app_name=app_name.strip() or orig_info.display_name,
+                        certs_dir=paths.certs_dir,
+                    )
+                except Exception as portal_exc:
+                    if any(k in str(portal_exc).lower() for k in ("1100", "auth", "session", "expired", "401")):
+                        session = ensure_valid_session(
+                            apple_id.strip(), paths.sessions_dir, paths.base, anisette, force_refresh=True
+                        )
+                        portal = AppleDeveloperPortal(session, anisette)
+                        materials = portal.prepare_signing_materials(
+                            udids=target_udids,
+                            bundle_id=effective_bundle or orig_info.bundle_id,
+                            app_name=app_name.strip() or orig_info.display_name,
+                            certs_dir=paths.certs_dir,
+                        )
+                    else:
+                        raise
                 effective_p12 = materials.p12_path
                 effective_pass = materials.p12_password
                 effective_prov = materials.provision_path

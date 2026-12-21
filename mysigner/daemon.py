@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from .anisette import RemoteAnisetteClient
-from .apple_auth import AppleSession
+from .apple_auth import AppleSession, ensure_valid_session
 from .apple_portal import AppleDeveloperPortal
 from .config import AppPaths, Settings
 from .db import InstallationDB, InstallationRecord
@@ -211,22 +211,42 @@ class AutoRefreshDaemon:
             provision_path = Path(rec.provision_path) if rec.provision_path else None
             p12_password = "mysigner"
 
-            # If linked to an Apple ID with saved session, renew provisioning profile automatically
+            # If linked to an Apple ID, ensure valid session (auto-refresh token / .env relogin)
             if rec.apple_id:
-                session_file = self.paths.sessions_dir / f"{rec.apple_id}.json"
-                session = AppleSession.load(session_file)
-                if session is not None:
-                    anisette = RemoteAnisetteClient(self.settings.anisette_servers)
-                    portal = AppleDeveloperPortal(session, anisette)
+                anisette = RemoteAnisetteClient(
+                    self.settings.anisette_servers, state_path=self.paths.base / "adi_v3.json"
+                )
+                session = ensure_valid_session(
+                    rec.apple_id, self.paths.sessions_dir, self.paths.base, anisette
+                )
+                portal = AppleDeveloperPortal(session, anisette)
+                try:
                     materials = portal.prepare_signing_materials(
                         udid=rec.udid,
                         bundle_id=rec.bundle_id,
                         app_name=rec.app_name or rec.bundle_id,
                         certs_dir=self.paths.certs_dir,
+                        force_renew=True,
                     )
-                    p12_path = materials.p12_path
-                    p12_password = materials.p12_password
-                    provision_path = materials.provision_path
+                except Exception as portal_exc:
+                    if any(k in str(portal_exc).lower() for k in ("1100", "auth", "session", "expired", "401")):
+                        self.logger.info("Phiên Apple ID có dấu hiệu hết hạn, thử tự làm mới token cho %s...", rec.apple_id)
+                        session = ensure_valid_session(
+                            rec.apple_id, self.paths.sessions_dir, self.paths.base, anisette, force_refresh=True
+                        )
+                        portal = AppleDeveloperPortal(session, anisette)
+                        materials = portal.prepare_signing_materials(
+                            udid=rec.udid,
+                            bundle_id=rec.bundle_id,
+                            app_name=rec.app_name or rec.bundle_id,
+                            certs_dir=self.paths.certs_dir,
+                            force_renew=True,
+                        )
+                    else:
+                        raise
+                p12_path = materials.p12_path
+                p12_password = materials.p12_password
+                provision_path = materials.provision_path
 
             if not p12_path or not provision_path:
                 raise RuntimeError("Thiếu chứng chỉ .p12 hoặc .mobileprovision (và không có phiên Apple ID).")

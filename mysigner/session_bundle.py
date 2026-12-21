@@ -63,6 +63,9 @@ def export_session_bundle(
             "adsid": session.adsid,
             "xcode_token": session.xcode_token,
             "token_expiry": session.token_expiry,
+            "idms_token": session.idms_token,
+            "sk_b64": session.sk_b64,
+            "c_val": session.c_val,
         },
         "adi_v3": None,
         "certs": {},
@@ -108,6 +111,9 @@ def import_session_bundle(paths: AppPaths, bundle: Dict[str, Any], password: str
         adsid=str(sess_data.get("adsid", "")),
         xcode_token=str(sess_data["xcode_token"]),
         token_expiry=int(sess_data.get("token_expiry", 0)),
+        idms_token=str(sess_data.get("idms_token", "")),
+        sk_b64=str(sess_data.get("sk_b64", "")),
+        c_val=str(sess_data.get("c_val", "")),
     )
     session_file = paths.sessions_dir / f"{session.apple_id}.json"
     session.save(session_file)
