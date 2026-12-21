@@ -40,6 +40,7 @@ class AppPaths:
         self.db_path = self.base / "installations.db"
         self.settings_path = self.base / "settings.json"
         self.daemon_log = self.base / "daemon.log"
+        self.web_log = self.base / "web.log"
 
     def ensure_dirs(self) -> None:
         for d in (

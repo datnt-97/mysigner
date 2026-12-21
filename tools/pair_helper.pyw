@@ -20,6 +20,7 @@ import urllib.error
 
 LOCKDOWN_DIR = Path(r"C:\ProgramData\Apple\Lockdown")
 CONFIG_FILE = Path.home() / ".mysigner" / "pair_helper.json"
+LOG_FILE = Path.home() / ".mysigner" / "pair_helper.log"
 
 
 def _load_saved_cfg() -> Dict[str, str]:
@@ -124,8 +125,8 @@ class PairHelperApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("MySigner PairHelper — Lấy & Đẩy .plist Nhanh")
-        self.geometry("760x500")
-        self.minsize(700, 460)
+        self.geometry("760x600")
+        self.minsize(700, 540)
         self.configure(bg="#0f172a")
 
         self.cfg = _load_saved_cfg()
@@ -227,7 +228,37 @@ class PairHelperApp(tk.Tk):
         self.btn_push.pack(side="right")
 
         self.status_var = tk.StringVar(value="Sẵn sàng. Cắm iPhone (bấm Tin cậy) rồi bấm Quét lại.")
-        tk.Label(self, textvariable=self.status_var, bg="#0f172a", fg="#94a3b8", anchor="w", padx=14, pady=4).pack(fill="x")
+        tk.Label(self, textvariable=self.status_var, bg="#0f172a", fg="#94a3b8", anchor="w", padx=14, pady=2).pack(fill="x")
+
+        # Live Log Box
+        log_frame = tk.Frame(self, bg="#0f172a", padx=14, pady=(2, 10))
+        log_frame.pack(fill="both", expand=False)
+        self.log_text = tk.Text(
+            log_frame,
+            height=6,
+            bg="#020617",
+            fg="#cbd5e1",
+            font=("Consolas", 9),
+            relief="flat",
+            state="disabled",
+        )
+        self.log_text.pack(fill="x")
+        self._log("Khởi động MySigner PairHelper (log lưu tại ~/.mysigner/pair_helper.log).")
+
+    def _log(self, msg: str, level: str = "INFO") -> None:
+        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        line = f"[{ts}] [{level}] {msg}\n"
+        try:
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with LOG_FILE.open("a", encoding="utf-8") as f:
+                f.write(line)
+        except Exception:
+            pass
+        if hasattr(self, "log_text"):
+            self.log_text.config(state="normal")
+            self.log_text.insert("end", line)
+            self.log_text.see("end")
+            self.log_text.config(state="disabled")
 
     def _selected_record(self) -> Optional[Dict[str, str]]:
         sel = self.tree.selection()
@@ -247,9 +278,13 @@ class PairHelperApp(tk.Tk):
         if self.records:
             first = self.tree.get_children()[0]
             self.tree.selection_set(first)
-            self.status_var.set(f"Tìm thấy {len(self.records)} Pairing Record (.plist).")
+            msg = f"Tìm thấy {len(self.records)} Pairing Record (.plist)."
+            self.status_var.set(msg)
+            self._log(msg)
         else:
-            self.status_var.set("Chưa có file .plist nào. Hãy cắm iPhone và bấm Tin cậy trên máy.")
+            msg = "Chưa có file .plist nào. Hãy cắm iPhone và bấm Tin cậy trên máy."
+            self.status_var.set(msg)
+            self._log(msg, "WARN")
 
     def copy_udid(self) -> None:
         rec = self._selected_record()
@@ -329,6 +364,7 @@ class PairHelperApp(tk.Tk):
     def _on_push_done(self, ok: bool, msg: str) -> None:
         self.btn_push.config(state="normal")
         self.status_var.set(msg)
+        self._log(msg, "OK" if ok else "ERROR")
         if ok:
             messagebox.showinfo("Thành công", msg)
         else:

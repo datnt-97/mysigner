@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import tempfile
 import time
 from collections import defaultdict
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -76,11 +78,23 @@ class ExportSessionRequest(BaseModel):
     include_certs: bool = True
 
 
+def _setup_web_logger(log_path: Path) -> logging.Logger:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    logger = logging.getLogger(f"mysigner.web.{log_path}")
+    logger.setLevel(logging.INFO)
+    if not logger.handlers:
+        handler = RotatingFileHandler(log_path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+        logger.addHandler(handler)
+    return logger
+
+
 def create_web_app(base_dir: Path | None = None) -> FastAPI:
     web = FastAPI(title="MySigner GUI", version=__version__)
     paths = AppPaths(base_dir=base_dir)
     paths.ensure_dirs()
     db = InstallationDB(paths.db_path, paths.cache_dir)
+    logger = _setup_web_logger(paths.web_log)
 
     env_vals = {**load_dotenv_file(Path.cwd() / ".env"), **load_dotenv_file(paths.base / ".env")}
     jwt_secret = (
@@ -185,9 +199,11 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
 
         if not verify_env_credential(body.username, body.password, accounts):
             failed_attempts[client_ip].append(now)
+            logger.warning("GUI login failed for user=%s from ip=%s", body.username.strip(), client_ip)
             raise HTTPException(status_code=401, detail="Sai tài khoản hoặc mật khẩu.")
 
         failed_attempts[client_ip].clear()
+        logger.info("GUI login OK for user=%s from ip=%s", body.username.strip(), client_ip)
         return _issue_jwt_response(body.username.strip(), accounts)
 
     @web.post("/api/auth/logout")
@@ -584,6 +600,13 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
                         auto_refresh=True,
                     )
 
+            logger.info(
+                "Sign OK: app=%s bundle=%s devices=%d mode=%s",
+                result.ipa_info.display_name,
+                result.ipa_info.bundle_id,
+                len(target_udids),
+                mode,
+            )
             return {
                 "ok": True,
                 "output_file": out_ipa.name,
@@ -597,6 +620,7 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
         except HTTPException:
             raise
         except Exception as exc:
+            logger.error("Sign failed: %s", exc)
             raise HTTPException(status_code=400, detail=str(exc))
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -655,8 +679,28 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
         try:
             raw_bytes = await session_file.read()
             bundle = json.loads(raw_bytes.decode("utf-8"))
-            return import_session_bundle(paths, bundle, password=password)
+            res = import_session_bundle(paths, bundle, password=password)
+            logger.info("Imported session for apple_id=%s", res.get("apple_id"))
+            return res
         except Exception as exc:
+            logger.error("Import session failed: %s", exc)
             raise HTTPException(status_code=400, detail=f"Import session thất bại: {exc}")
+
+    @web.get("/api/logs")
+    def api_get_logs(source: str = "web", lines: int = 150) -> Dict[str, Any]:
+        target_log = paths.daemon_log if source == "daemon" else paths.web_log
+        max_lines = max(10, min(lines, 1000))
+        if not target_log.is_file():
+            return {"source": source, "path": str(target_log), "content": "(Chưa có nhật ký nào)"}
+        text_lines = target_log.read_text(encoding="utf-8", errors="replace").splitlines()
+        tail = "\n".join(text_lines[-max_lines:])
+        return {"source": source, "path": str(target_log), "content": tail or "(Trống)"}
+
+    @web.delete("/api/logs")
+    def api_clear_logs(source: str = "web") -> Dict[str, Any]:
+        target_log = paths.daemon_log if source == "daemon" else paths.web_log
+        if target_log.is_file():
+            target_log.write_text("", encoding="utf-8")
+        return {"ok": True}
 
     return web

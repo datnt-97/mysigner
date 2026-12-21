@@ -377,6 +377,21 @@
           <div id="doctor-box" class="log-box" style="min-height:220px;">Đang kiểm tra...</div>
         </div>
       </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+          <h2 style="margin:0;">Nhật ký hệ thống (Logs)</h2>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select id="log-source" style="width:auto;" onchange="loadLogs()">
+              <option value="web">Web GUI (web.log)</option>
+              <option value="daemon">Auto-Refresh Daemon (daemon.log)</option>
+            </select>
+            <button class="btn btn-secondary" onclick="loadLogs()">Làm mới</button>
+            <button class="btn btn-danger" onclick="clearLogs()">Xóa log</button>
+          </div>
+        </div>
+        <div id="sys-log-box" class="log-box" style="min-height:180px;max-height:320px;">Đang tải nhật ký...</div>
+      </div>
     </section>
   </div>
 
@@ -387,7 +402,7 @@
       document.getElementById('tab-' + id).classList.add('active');
       btn.classList.add('active');
       if (id === 'devices') { refreshDevices(); loadInstallations(); }
-      if (id === 'settings') { loadConfig(); loadDoctor(); }
+      if (id === 'settings') { loadConfig(); loadDoctor(); loadLogs(); }
     }
 
     function toggleMode() {
@@ -702,6 +717,22 @@
     async function guiLogout() {
       await fetch('/api/auth/logout', { method: 'POST' });
       window.location.replace('/');
+    }
+
+    async function loadLogs() {
+      const src = document.getElementById('log-source').value;
+      const box = document.getElementById('sys-log-box');
+      const res = await fetch(`/api/logs?source=${encodeURIComponent(src)}&lines=200`);
+      const d = await res.json();
+      box.textContent = d.content || '(Trống)';
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function clearLogs() {
+      const src = document.getElementById('log-source').value;
+      if (!confirm('Xóa toàn bộ nội dung log ' + src + '.log?')) return;
+      await fetch(`/api/logs?source=${encodeURIComponent(src)}`, { method: 'DELETE' });
+      loadLogs();
     }
 
     loadDoctor();
