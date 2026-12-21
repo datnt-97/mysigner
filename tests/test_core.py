@@ -289,3 +289,27 @@ def test_encrypted_session_and_gui_auth(tmp_path: Path) -> None:
     assert fresh.get("/api/config", headers={"Authorization": f"Bearer {jwt_token}"}).status_code == 401
     assert fresh.post("/api/auth/login", json={"username": "datnt", "password": "NewPassword456"}).status_code == 200
     assert fresh.get("/api/config").status_code == 200
+
+
+def test_telegram_notifier_and_warning_cooldown(tmp_path: Path) -> None:
+    from mysigner.notifier import format_expiring_warning, format_refresh_result
+
+    warn_msg = format_expiring_warning("DemoApp", "com.mysigner.demo", "UDID-1", 18.4)
+    assert "sắp hết hạn" in warn_msg
+    assert "18.4" in warn_msg
+
+    ok_msg = format_refresh_result("DemoApp", "com.mysigner.demo", "UDID-1", ok=True)
+    assert "thành công" in ok_msg
+
+    err_msg = format_refresh_result("DemoApp", "com.mysigner.demo", "UDID-1", ok=False, error="timeout")
+    assert "thất bại" in err_msg and "timeout" in err_msg
+
+    db = InstallationDB(tmp_path / "inst.db", tmp_path / "cache")
+    ipa = _make_sample_ipa(tmp_path / "demo.ipa")
+    rec = db.upsert_installation(
+        udid="UDID-1", bundle_id="com.mysigner.demo", app_name="Demo", ipa_path=ipa, valid_days=1
+    )
+    assert rec.can_send_warning(cooldown_hours=12) is True
+    db.mark_warned(rec.id)
+    rec2 = db.list_installations()[0]
+    assert rec2.can_send_warning(cooldown_hours=12) is False

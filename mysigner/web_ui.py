@@ -31,6 +31,7 @@ from .device import (
     probe_remote_device,
 )
 from .ipa import read_ipa_info, safe_extract_ipa
+from .notifier import resolve_telegram_credentials, send_telegram_message
 from .security import (
     create_jwt,
     load_dotenv_file,
@@ -60,6 +61,10 @@ class ConfigUpdate(BaseModel):
     anisette_servers: Optional[List[str]] = None
     refresh_interval_minutes: Optional[int] = None
     refresh_threshold_hours: Optional[int] = None
+    telegram_enabled: Optional[bool] = None
+    telegram_bot_token: Optional[str] = None
+    telegram_chat_id: Optional[str] = None
+    telegram_warn_cooldown_hours: Optional[int] = None
 
 
 class RemoteDeviceRequest(BaseModel):
@@ -402,8 +407,14 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
 
     @web.get("/api/config")
     def api_get_config() -> Dict[str, Any]:
-        cfg = paths.load_settings().__dict__.copy()
+        settings = paths.load_settings()
+        cfg = settings.__dict__.copy()
         cfg["gui_password_enabled"] = bool(cfg.pop("gui_password_hash", ""))
+        tok, cid = resolve_telegram_credentials(settings, base_dir=paths.base)
+        cfg["telegram_has_token"] = bool(tok)
+        cfg["telegram_bot_token"] = ""  # Never echo raw bot token back to browser
+        if not cfg.get("telegram_chat_id") and cid:
+            cfg["telegram_chat_id"] = cid
         return cfg
 
     @web.post("/api/config")
@@ -417,8 +428,34 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
             settings.refresh_interval_minutes = max(5, body.refresh_interval_minutes)
         if body.refresh_threshold_hours is not None:
             settings.refresh_threshold_hours = max(1, body.refresh_threshold_hours)
+        if body.telegram_enabled is not None:
+            settings.telegram_enabled = body.telegram_enabled
+        if body.telegram_bot_token is not None and body.telegram_bot_token.strip():
+            settings.telegram_bot_token = body.telegram_bot_token.strip()
+        if body.telegram_chat_id is not None:
+            settings.telegram_chat_id = body.telegram_chat_id.strip()
+        if body.telegram_warn_cooldown_hours is not None:
+            settings.telegram_warn_cooldown_hours = max(1, body.telegram_warn_cooldown_hours)
         paths.save_settings(settings)
-        return {"ok": True, "settings": settings.__dict__}
+        logger.info("Updated system & Telegram config (telegram_enabled=%s)", settings.telegram_enabled)
+        return {"ok": True}
+
+    @web.post("/api/telegram/test")
+    def api_telegram_test() -> Dict[str, Any]:
+        settings = paths.load_settings()
+        token, chat_id = resolve_telegram_credentials(settings, base_dir=paths.base)
+        try:
+            send_telegram_message(
+                token,
+                chat_id,
+                "<b>🔔 [MySigner] Kết nối Telegram Bot thành công!</b>\n"
+                "Bạn sẽ nhận được cảnh báo khi app sắp hết hạn và thông báo sau khi Auto-Refresh.",
+            )
+            logger.info("Sent test Telegram message to chat_id=%s", chat_id)
+            return {"ok": True, "message": f"Đã gửi tin nhắn thử tới Telegram (chat_id: {chat_id})!"}
+        except Exception as exc:
+            logger.error("Telegram test failed: %s", exc)
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @web.post("/api/login")
     def api_login(body: LoginRequest) -> Dict[str, Any]:

@@ -25,6 +25,10 @@ class Settings:
     refresh_threshold_hours: int = 48
     default_bundle_prefix: str = "com.mysigner"
     gui_password_hash: str = ""
+    telegram_enabled: bool = False
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    telegram_warn_cooldown_hours: int = 12
 
 
 class AppPaths:

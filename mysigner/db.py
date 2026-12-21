@@ -39,15 +39,28 @@ class InstallationRecord:
     expires_at: str
     auto_refresh: bool
     last_status: str
+    last_warned_at: str = ""
 
     @property
     def expires_dt(self) -> datetime:
         return datetime.fromisoformat(self.expires_at)
 
+    def hours_until_expiry(self) -> float:
+        return (self.expires_dt - _utc_now()).total_seconds() / 3600.0
+
     def needs_refresh(self, threshold_hours: int = 48) -> bool:
         if not self.auto_refresh:
             return False
         return _utc_now() + timedelta(hours=threshold_hours) >= self.expires_dt
+
+    def can_send_warning(self, cooldown_hours: int = 12) -> bool:
+        if not self.last_warned_at:
+            return True
+        try:
+            last_dt = datetime.fromisoformat(self.last_warned_at)
+            return _utc_now() >= last_dt + timedelta(hours=cooldown_hours)
+        except Exception:
+            return True
 
 
 class InstallationDB:
@@ -92,14 +105,18 @@ class InstallationDB:
                     expires_at TEXT NOT NULL,
                     auto_refresh INTEGER NOT NULL DEFAULT 1,
                     last_status TEXT NOT NULL DEFAULT 'ok',
+                    last_warned_at TEXT NOT NULL DEFAULT '',
                     UNIQUE(udid, bundle_id)
                 );
                 """
             )
-            # Safe migration for existing databases lacking remote_host
+            # Safe migrations for existing databases
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(devices)").fetchall()}
             if "remote_host" not in cols:
                 conn.execute("ALTER TABLE devices ADD COLUMN remote_host TEXT NOT NULL DEFAULT ''")
+            icols = {r["name"] for r in conn.execute("PRAGMA table_info(installations)").fetchall()}
+            if "last_warned_at" not in icols:
+                conn.execute("ALTER TABLE installations ADD COLUMN last_warned_at TEXT NOT NULL DEFAULT ''")
 
     def cache_file(self, src: Path, suffix: str = "") -> Path:
         """Copy file into content-addressed cache directory."""
@@ -237,7 +254,7 @@ class InstallationDB:
                 now = _utc_now()
                 expires = now + timedelta(days=renew_days)
                 conn.execute(
-                    "UPDATE installations SET last_status = ?, signed_at = ?, expires_at = ? WHERE id = ?",
+                    "UPDATE installations SET last_status = ?, signed_at = ?, expires_at = ?, last_warned_at = '' WHERE id = ?",
                     (status, now.isoformat(), expires.isoformat(), record_id),
                 )
             else:
@@ -245,6 +262,13 @@ class InstallationDB:
                     "UPDATE installations SET last_status = ? WHERE id = ?",
                     (status, record_id),
                 )
+
+    def mark_warned(self, record_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE installations SET last_warned_at = ? WHERE id = ?",
+                (_utc_now().isoformat(), record_id),
+            )
 
     def delete_installation(self, record_id: int) -> bool:
         with self._connect() as conn:
@@ -267,4 +291,5 @@ class InstallationDB:
             expires_at=row["expires_at"],
             auto_refresh=bool(row["auto_refresh"]),
             last_status=row["last_status"],
+            last_warned_at=row["last_warned_at"] if "last_warned_at" in row.keys() else "",
         )

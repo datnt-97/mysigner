@@ -365,7 +365,29 @@
                 <input type="number" id="cfg-threshold" min="1" />
               </div>
             </div>
-            <button type="submit" class="btn btn-primary btn-full">Lưu Cấu Hình</button>
+
+            <hr style="border:0;border-top:1px solid var(--border);margin:14px 0;" />
+            <h2 style="font-size:14px;margin-bottom:6px;">Thông báo Telegram (Sắp hết hạn &amp; Sau gia hạn)</h2>
+            <div class="checks" style="margin-top:4px;margin-bottom:6px;">
+              <label><input type="checkbox" id="cfg-tg-enabled" /> Bật gửi cảnh báo qua Telegram Bot</label>
+            </div>
+            <label>Telegram Bot Token (<span id="tg-token-hint">lấy từ @BotFather</span>)</label>
+            <input type="password" id="cfg-tg-token" placeholder="Để trống nếu giữ token cũ hoặc cấu hình trong .env" />
+            <div class="row">
+              <div>
+                <label>Telegram Chat ID (lấy từ @userinfobot)</label>
+                <input type="text" id="cfg-tg-chat" placeholder="vd: 123456789" />
+              </div>
+              <div>
+                <label>Nhắc lại cảnh báo sau (giờ)</label>
+                <input type="number" id="cfg-tg-cooldown" min="1" value="12" />
+              </div>
+            </div>
+
+            <div class="row" style="margin-top:14px;">
+              <button type="submit" class="btn btn-primary">Lưu Cấu Hình</button>
+              <button type="button" class="btn btn-secondary" onclick="testTelegram()">Gửi Tin Nhắn Thử Telegram</button>
+            </div>
           </form>
         </div>
 
@@ -597,6 +619,10 @@
       document.getElementById('cfg-anisette').value = (c.anisette_servers || []).join('\n');
       document.getElementById('cfg-interval').value = c.refresh_interval_minutes || 30;
       document.getElementById('cfg-threshold').value = c.refresh_threshold_hours || 48;
+      document.getElementById('cfg-tg-enabled').checked = !!c.telegram_enabled;
+      document.getElementById('cfg-tg-chat').value = c.telegram_chat_id || '';
+      document.getElementById('cfg-tg-cooldown').value = c.telegram_warn_cooldown_hours || 12;
+      document.getElementById('tg-token-hint').textContent = c.telegram_has_token ? 'đã có token — để trống để giữ nguyên' : 'lấy từ @BotFather';
     }
 
     document.getElementById('cfg-form').addEventListener('submit', async (e) => {
@@ -606,12 +632,27 @@
         anisette_servers: document.getElementById('cfg-anisette').value.split('\n'),
         refresh_interval_minutes: parseInt(document.getElementById('cfg-interval').value, 10),
         refresh_threshold_hours: parseInt(document.getElementById('cfg-threshold').value, 10),
+        telegram_enabled: document.getElementById('cfg-tg-enabled').checked,
+        telegram_bot_token: document.getElementById('cfg-tg-token').value,
+        telegram_chat_id: document.getElementById('cfg-tg-chat').value,
+        telegram_warn_cooldown_hours: parseInt(document.getElementById('cfg-tg-cooldown').value, 10),
       };
       const res = await fetch('/api/config', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
       });
-      if (res.ok) { alert('Đã lưu cấu hình!'); loadDoctor(); }
+      if (res.ok) {
+        document.getElementById('cfg-tg-token').value = '';
+        alert('Đã lưu cấu hình!');
+        loadConfig();
+        loadDoctor();
+      }
     });
+
+    async function testTelegram() {
+      const res = await fetch('/api/telegram/test', { method: 'POST' });
+      const d = await res.json();
+      alert(d.message || d.detail);
+    }
 
     document.getElementById('login-form').addEventListener('submit', async (e) => {
       e.preventDefault();

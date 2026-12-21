@@ -18,6 +18,12 @@ from .apple_portal import AppleDeveloperPortal
 from .config import AppPaths, Settings
 from .db import InstallationDB, InstallationRecord
 from .device import install_ipa, list_devices, probe_remote_device
+from .notifier import (
+    format_expiring_warning,
+    format_refresh_result,
+    resolve_telegram_credentials,
+    send_telegram_message,
+)
 from .signer import find_zsign, sign_ipa
 
 
@@ -101,7 +107,9 @@ class AutoRefreshDaemon:
             return {"status": "busy", "results": []}
 
         try:
+            self.settings = self.paths.load_settings()
             results: List[Dict[str, Any]] = []
+            warned_count = 0
             connected_udids: Dict[str, str] = {}  # lower(udid) -> remote_host ("" for local USB/Wi-Fi)
 
             # 1. Discover local USB / Wi-Fi devices via usbmuxd
@@ -130,9 +138,20 @@ class AutoRefreshDaemon:
             records = self.db.list_installations()
             for rec in records:
                 udid_key = rec.udid.lower()
-                if udid_key not in connected_udids:
+                is_due = force or rec.needs_refresh(self.settings.refresh_threshold_hours)
+                if not is_due:
                     continue
-                if not force and not rec.needs_refresh(self.settings.refresh_threshold_hours):
+
+                if udid_key not in connected_udids:
+                    # Device is offline while app is expiring soon -> send Telegram reminder (with cooldown)
+                    if rec.can_send_warning(self.settings.telegram_warn_cooldown_hours):
+                        if self._notify_telegram(
+                            format_expiring_warning(
+                                rec.app_name, rec.bundle_id, rec.udid, rec.hours_until_expiry()
+                            )
+                        ):
+                            self.db.mark_warned(rec.id)
+                            warned_count += 1
                     continue
 
                 remote_host = connected_udids[udid_key] or None
@@ -145,16 +164,40 @@ class AutoRefreshDaemon:
                 )
                 res = self._refresh_single(rec, remote_host=remote_host)
                 results.append(res)
+                self._notify_telegram(
+                    format_refresh_result(
+                        rec.app_name,
+                        rec.bundle_id,
+                        rec.udid,
+                        ok=bool(res.get("ok")),
+                        error=str(res.get("error", "")),
+                    )
+                )
 
             self._last_tick_summary = {
                 "status": "ok",
                 "connected_devices": len(connected_udids),
                 "refreshed_count": len(results),
+                "warned_count": warned_count,
                 "results": results,
             }
             return self._last_tick_summary
         finally:
             self._tick_lock.release()
+
+    def _notify_telegram(self, text: str) -> bool:
+        if not self.settings.telegram_enabled:
+            return False
+        token, chat_id = resolve_telegram_credentials(self.settings, base_dir=self.paths.base)
+        if not token or not chat_id:
+            return False
+        try:
+            send_telegram_message(token, chat_id, text)
+            self.logger.info("Đã gửi thông báo Telegram tới chat_id=%s", chat_id)
+            return True
+        except Exception as exc:
+            self.logger.warning("Gửi Telegram thất bại: %s", exc)
+            return False
 
     def _refresh_single(self, rec: InstallationRecord, remote_host: str | None = None) -> Dict[str, Any]:
         ipa_cache = Path(rec.ipa_cache_path)
