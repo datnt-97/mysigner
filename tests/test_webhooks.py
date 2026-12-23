@@ -79,12 +79,20 @@ def test_webhook_crud_auth_trigger_rotate_delete(tmp_path: Path, monkeypatch) ->
     assert "Authorization: Bearer" in created["curl_example"]
     assert "MYSIGNER_HOOK_TOKEN" in created["github_actions_yaml"]
 
-    # 2. List hides raw token & hash
+    # 2. List hides raw token, hash, and ciphertext
     listed = client.get("/api/webhooks").json()["webhooks"]
     assert len(listed) == 1
     assert "token" not in listed[0]
     assert "token_hash" not in listed[0]
+    assert "token_enc" not in listed[0]
     assert listed[0]["token_preview"]
+    assert listed[0]["can_copy_token"] is True
+
+    # 2b. Copy Token endpoint returns exact plaintext token (JWT protected)
+    copy_res = client.get(f"/api/webhooks/{hook_id}/token")
+    assert copy_res.status_code == 200
+    assert copy_res.json()["token"] == token
+    assert TestClient(client.app).get(f"/api/webhooks/{hook_id}/token").status_code == 401
 
     # 3. Unauthenticated / wrong token trigger is rejected (401)
     ipa_bytes = _make_sample_ipa_bytes()

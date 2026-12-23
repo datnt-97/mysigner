@@ -243,3 +243,19 @@ def sign_auth_cookie(secret: str, ttl_seconds: int = 86400) -> str:
 
 def verify_auth_cookie(secret: str, token: str) -> bool:
     return verify_jwt(secret, token) is not None
+
+
+def encrypt_secret_text(plaintext: str, master_secret: str) -> str:
+    """Encrypt a short secret string (e.g. webhook token) with AES-256-GCM."""
+    key = hashlib.sha256(master_secret.encode("utf-8")).digest()
+    nonce = os.urandom(12)
+    ct = AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), b"mysigner-secret-v1")
+    return base64.b64encode(nonce + ct).decode("ascii")
+
+
+def decrypt_secret_text(encoded: str, master_secret: str) -> str:
+    """Decrypt a secret string produced by encrypt_secret_text."""
+    raw = base64.b64decode(encoded.encode("ascii"))
+    nonce, ct = raw[:12], raw[12:]
+    key = hashlib.sha256(master_secret.encode("utf-8")).digest()
+    return AESGCM(key).decrypt(nonce, ct, b"mysigner-secret-v1").decode("utf-8")

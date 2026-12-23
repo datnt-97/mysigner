@@ -41,6 +41,8 @@ from .ipa import read_ipa_info, safe_extract_ipa
 from .notifier import fetch_telegram_chat_ids, resolve_telegram_credentials, send_telegram_message
 from .security import (
     create_jwt,
+    decrypt_secret_text,
+    encrypt_secret_text,
     load_dotenv_file,
     load_env_accounts,
     load_or_create_jwt_secret,
@@ -885,7 +887,8 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
     def _public_hook_view(hook: Dict[str, Any], request: Request) -> Dict[str, Any]:
         base = str(request.base_url).rstrip("/")
         url = f"{base}/api/hooks/{hook['slug']}"
-        out = {k: v for k, v in hook.items() if k != "token_hash"}
+        out = {k: v for k, v in hook.items() if k not in ("token_hash", "token_enc")}
+        out["can_copy_token"] = bool(hook.get("token_enc"))
         out["url"] = url
         out.update(_build_hook_snippets(url, hook["name"], "<TOKEN>"))
         return out
@@ -919,6 +922,7 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
             name=name,
             token_hash=_hash_hook_token(raw_token),
             token_preview=_mask_hook_token(raw_token),
+            token_enc=encrypt_secret_text(raw_token, jwt_secret),
             apple_id=body.apple_id.strip(),
             udids=body.udids,
             bundle_id=body.bundle_id.strip(),
@@ -953,10 +957,36 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
         logger.info("Updated webhook id=%d slug=%s enabled=%s", hook_id, updated["slug"], updated["enabled"])
         return {"ok": True, "webhook": _public_hook_view(updated, request)}
 
+    @web.get("/api/webhooks/{hook_id}/token")
+    def api_get_webhook_token(hook_id: int) -> JSONResponse:
+        hook = db.get_webhook_by_id(hook_id)
+        if not hook:
+            raise HTTPException(status_code=404, detail="Không tìm thấy webhook.")
+        enc = hook.get("token_enc") or ""
+        if not enc:
+            raise HTTPException(
+                status_code=400,
+                detail="Hook này được tạo trước khi bật lưu mã hóa token. Hãy bấm 'Xoay Token' 1 lần để có thể copy lại bất kỳ lúc nào.",
+            )
+        try:
+            raw_token = decrypt_secret_text(enc, jwt_secret)
+        except Exception as exc:
+            logger.error("Failed to decrypt webhook token id=%d: %s", hook_id, exc)
+            raise HTTPException(
+                status_code=400,
+                detail="Không giải mã được token (secret thay đổi). Hãy bấm 'Xoay Token' để tạo token mới.",
+            )
+        return JSONResponse({"ok": True, "token": raw_token}, headers={"Cache-Control": "no-store"})
+
     @web.post("/api/webhooks/{hook_id}/rotate")
     def api_rotate_webhook_token(hook_id: int, request: Request) -> Dict[str, Any]:
         new_token = _generate_hook_token()
-        updated = db.rotate_webhook_token(hook_id, _hash_hook_token(new_token), _mask_hook_token(new_token))
+        updated = db.rotate_webhook_token(
+            hook_id,
+            _hash_hook_token(new_token),
+            _mask_hook_token(new_token),
+            encrypt_secret_text(new_token, jwt_secret),
+        )
         if not updated:
             raise HTTPException(status_code=404, detail="Không tìm thấy webhook.")
         view = _public_hook_view(updated, request)

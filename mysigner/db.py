@@ -115,6 +115,7 @@ class InstallationDB:
                     name TEXT NOT NULL,
                     token_hash TEXT NOT NULL,
                     token_preview TEXT NOT NULL DEFAULT '',
+                    token_enc TEXT NOT NULL DEFAULT '',
                     enabled INTEGER NOT NULL DEFAULT 1,
                     apple_id TEXT NOT NULL DEFAULT '',
                     udids_json TEXT NOT NULL DEFAULT '[]',
@@ -140,6 +141,8 @@ class InstallationDB:
             wcols = {r["name"] for r in conn.execute("PRAGMA table_info(webhooks)").fetchall()}
             if "notify_telegram" not in wcols:
                 conn.execute("ALTER TABLE webhooks ADD COLUMN notify_telegram INTEGER NOT NULL DEFAULT 1")
+            if "token_enc" not in wcols:
+                conn.execute("ALTER TABLE webhooks ADD COLUMN token_enc TEXT NOT NULL DEFAULT ''")
 
     def cache_file(self, src: Path, suffix: str = "") -> Path:
         """Copy file into content-addressed cache directory."""
@@ -306,6 +309,7 @@ class InstallationDB:
             "name": row["name"],
             "token_hash": row["token_hash"],
             "token_preview": row["token_preview"],
+            "token_enc": row["token_enc"] if "token_enc" in row.keys() else "",
             "enabled": bool(row["enabled"]),
             "apple_id": row["apple_id"],
             "udids": json.loads(row["udids_json"] or "[]"),
@@ -327,6 +331,7 @@ class InstallationDB:
         name: str,
         token_hash: str,
         token_preview: str,
+        token_enc: str = "",
         apple_id: str = "",
         udids: Optional[List[str]] = None,
         bundle_id: str = "",
@@ -342,17 +347,18 @@ class InstallationDB:
             cur = conn.execute(
                 """
                 INSERT INTO webhooks (
-                    slug, name, token_hash, token_preview, enabled,
+                    slug, name, token_hash, token_preview, token_enc, enabled,
                     apple_id, udids_json, bundle_id,
                     install_after_sign, auto_refresh, remove_plugins, notify_telegram, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     slug.strip(),
                     name.strip(),
                     token_hash,
                     token_preview,
+                    token_enc,
                     1 if enabled else 0,
                     apple_id.strip(),
                     json.dumps(clean_udids),
@@ -433,11 +439,13 @@ class InstallationDB:
             row = conn.execute("SELECT * FROM webhooks WHERE id = ?", (hook_id,)).fetchone()
         return self._row_to_webhook(row) if row else None
 
-    def rotate_webhook_token(self, hook_id: int, new_token_hash: str, new_token_preview: str) -> Optional[dict]:
+    def rotate_webhook_token(
+        self, hook_id: int, new_token_hash: str, new_token_preview: str, new_token_enc: str = ""
+    ) -> Optional[dict]:
         with self._connect() as conn:
             cur = conn.execute(
-                "UPDATE webhooks SET token_hash = ?, token_preview = ? WHERE id = ?",
-                (new_token_hash, new_token_preview, hook_id),
+                "UPDATE webhooks SET token_hash = ?, token_preview = ?, token_enc = ? WHERE id = ?",
+                (new_token_hash, new_token_preview, new_token_enc, hook_id),
             )
             if cur.rowcount == 0:
                 return None

@@ -1341,6 +1341,7 @@
               <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="editWebhook(${h.id})">Sửa</button>
               <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="testWebhookTelegram(${h.id})">Test TG</button>
               <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="copyRaw(${JSON.stringify(h.url).replace(/"/g, '&quot;')}, 'Webhook URL')">Copy URL</button>
+              <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="copyWebhookToken(${h.id})">Copy Token</button>
               <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="toggleWebhook(${h.id}, ${h.enabled ? 'false' : 'true'})">${h.enabled ? 'Tắt' : 'Bật'}</button>
               <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="rotateWebhook(${h.id})">Xoay Token</button>
               <button class="btn btn-danger" style="padding:4px 8px;font-size:11px;" onclick="deleteWebhook(${h.id})">Xóa</button>
@@ -1413,6 +1414,16 @@
       } else {
         alert(d.detail || 'Không xoay được token.');
       }
+    }
+
+    async function copyWebhookToken(id) {
+      const res = await fetch(`/api/webhooks/${id}/token`);
+      const d = await res.json();
+      if (!res.ok || !d.ok) {
+        alert(d.detail || 'Không lấy được token.');
+        return;
+      }
+      copyRaw(d.token, 'Webhook Token');
     }
 
     async function testWebhookTelegram(id) {
