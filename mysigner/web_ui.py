@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 
 import requests
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
@@ -1097,143 +1098,152 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
                     detail="Webhook chưa chọn máy iOS nào và không phát hiện thiết bị USB.",
                 )
 
-            with tempfile.TemporaryDirectory(prefix="mysigner_hook_meta_") as tmp_meta:
-                orig_info = read_ipa_info(safe_extract_ipa(ipa_path, Path(tmp_meta)))
+            def _do_hook_sign() -> Dict[str, Any]:
+                with tempfile.TemporaryDirectory(prefix="mysigner_hook_meta_") as tmp_meta:
+                    orig_info = read_ipa_info(safe_extract_ipa(ipa_path, Path(tmp_meta)))
 
-            effective_bundle = override_bundle_id or hook["bundle_id"] or orig_info.bundle_id
-            effective_name = override_app_name or hook["name"] or orig_info.display_name
+                effective_bundle = override_bundle_id or hook["bundle_id"] or orig_info.bundle_id
+                effective_name = override_app_name or hook["name"] or orig_info.display_name
 
-            anisette = RemoteAnisetteClient(
-                settings.anisette_servers, state_path=paths.base / "adi_v3.json"
-            )
-            session = ensure_valid_session(apple_id, paths.sessions_dir, paths.base, anisette)
-            portal = AppleDeveloperPortal(session, anisette)
-            try:
-                materials = portal.prepare_signing_materials(
-                    udids=target_udids,
-                    bundle_id=effective_bundle,
-                    app_name=effective_name,
-                    certs_dir=paths.certs_dir,
+                anisette = RemoteAnisetteClient(
+                    settings.anisette_servers, state_path=paths.base / "adi_v3.json"
                 )
-            except Exception as portal_exc:
-                if any(k in str(portal_exc).lower() for k in ("1100", "auth", "session", "expired", "401")):
-                    session = ensure_valid_session(
-                        apple_id, paths.sessions_dir, paths.base, anisette, force_refresh=True
-                    )
-                    portal = AppleDeveloperPortal(session, anisette)
+                session = ensure_valid_session(apple_id, paths.sessions_dir, paths.base, anisette)
+                portal = AppleDeveloperPortal(session, anisette)
+                try:
                     materials = portal.prepare_signing_materials(
                         udids=target_udids,
                         bundle_id=effective_bundle,
                         app_name=effective_name,
                         certs_dir=paths.certs_dir,
                     )
-                else:
-                    raise
+                except Exception as portal_exc:
+                    if any(k in str(portal_exc).lower() for k in ("1100", "auth", "session", "expired", "401")):
+                        session = ensure_valid_session(
+                            apple_id, paths.sessions_dir, paths.base, anisette, force_refresh=True
+                        )
+                        portal = AppleDeveloperPortal(session, anisette)
+                        materials = portal.prepare_signing_materials(
+                            udids=target_udids,
+                            bundle_id=effective_bundle,
+                            app_name=effective_name,
+                            certs_dir=paths.certs_dir,
+                        )
+                    else:
+                        raise
 
-            out_dir = paths.base / "signed"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            out_ipa = out_dir / f"{ipa_path.stem}_signed.ipa"
-            zsign_bin = find_zsign(paths, settings.zsign_path)
-            result = run_sign_ipa(
-                input_ipa=ipa_path,
-                output_ipa=out_ipa,
-                p12_path=materials.p12_path,
-                p12_password=materials.p12_password,
-                provision_path=materials.provision_path,
-                paths=paths,
-                zsign_path=zsign_bin,
-                new_bundle_id=materials.bundle_id,
-                new_name=override_app_name or None,
-                new_version=override_version or None,
-                dylibs=[],
-                remove_plugins=bool(hook["remove_plugins"]),
-            )
+                out_dir = paths.base / "signed"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                out_ipa = out_dir / f"{ipa_path.stem}_signed.ipa"
+                zsign_bin = find_zsign(paths, settings.zsign_path)
+                result = run_sign_ipa(
+                    input_ipa=ipa_path,
+                    output_ipa=out_ipa,
+                    p12_path=materials.p12_path,
+                    p12_password=materials.p12_password,
+                    provision_path=materials.provision_path,
+                    paths=paths,
+                    zsign_path=zsign_bin,
+                    new_bundle_id=materials.bundle_id,
+                    new_name=override_app_name or None,
+                    new_version=override_version or None,
+                    dylibs=[],
+                    remove_plugins=bool(hook["remove_plugins"]),
+                )
 
-            install_results: List[Dict[str, Any]] = []
-            if do_install:
-                for tid in target_udids:
-                    rhost = db.get_remote_host(tid)
-                    try:
+                install_results: List[Dict[str, Any]] = []
+                if do_install:
+                    for tid in target_udids:
+                        rhost = db.get_remote_host(tid)
                         try:
-                            dev = device_install_ipa(
-                                result.output_ipa,
-                                udid=tid,
-                                remote_host=None,
-                                pairings_dir=paths.pairings_dir,
+                            try:
+                                dev = device_install_ipa(
+                                    result.output_ipa,
+                                    udid=tid,
+                                    remote_host=None,
+                                    pairings_dir=paths.pairings_dir,
+                                )
+                            except Exception:
+                                if not rhost:
+                                    raise
+                                dev = device_install_ipa(
+                                    result.output_ipa,
+                                    udid=tid,
+                                    remote_host=rhost,
+                                    pairings_dir=paths.pairings_dir,
+                                )
+                            install_results.append(
+                                {"udid": dev.udid, "device": dev.name or dev.udid, "ok": True, "error": ""}
                             )
-                        except Exception:
-                            if not rhost:
-                                raise
-                            dev = device_install_ipa(
-                                result.output_ipa,
-                                udid=tid,
-                                remote_host=rhost,
-                                pairings_dir=paths.pairings_dir,
+                        except Exception as exc:
+                            install_results.append(
+                                {"udid": tid, "device": tid, "ok": False, "error": str(exc) or repr(exc)}
                             )
-                        install_results.append(
-                            {"udid": dev.udid, "device": dev.name or dev.udid, "ok": True, "error": ""}
+
+                if hook["auto_refresh"]:
+                    for tid in target_udids:
+                        db.upsert_installation(
+                            udid=tid,
+                            bundle_id=result.ipa_info.bundle_id,
+                            app_name=result.ipa_info.display_name,
+                            ipa_path=ipa_path,
+                            dylibs=[],
+                            apple_id=apple_id,
+                            p12_path=str(materials.p12_path),
+                            provision_path=str(materials.provision_path),
+                            valid_days=7,
+                            auto_refresh=True,
                         )
-                    except Exception as exc:
-                        install_results.append(
-                            {"udid": tid, "device": tid, "ok": False, "error": str(exc)}
-                        )
 
-            if hook["auto_refresh"]:
-                for tid in target_udids:
-                    db.upsert_installation(
-                        udid=tid,
-                        bundle_id=result.ipa_info.bundle_id,
-                        app_name=result.ipa_info.display_name,
-                        ipa_path=ipa_path,
-                        dylibs=[],
-                        apple_id=apple_id,
-                        p12_path=str(materials.p12_path),
-                        provision_path=str(materials.provision_path),
-                        valid_days=7,
-                        auto_refresh=True,
-                    )
+                ok_devs = [r["device"] for r in install_results if r["ok"]]
+                status_msg = f"ok: {result.output_ipa.name}" + (
+                    f" -> {', '.join(ok_devs)}" if ok_devs else ""
+                )
+                db.record_webhook_run(hook["id"], status_msg)
+                logger.info(
+                    "Webhook sign OK: slug=%s app=%s file=%s",
+                    slug,
+                    result.ipa_info.display_name,
+                    out_ipa.name,
+                )
 
-            ok_devs = [r["device"] for r in install_results if r["ok"]]
-            status_msg = f"ok: {result.output_ipa.name}" + (
-                f" -> {', '.join(ok_devs)}" if ok_devs else ""
-            )
-            db.record_webhook_run(hook["id"], status_msg)
-            logger.info("Webhook sign OK: slug=%s app=%s file=%s", slug, result.ipa_info.display_name, out_ipa.name)
+                if hook.get("notify_telegram", True) and settings.telegram_enabled:
+                    try:
+                        tg_token, tg_chat = resolve_telegram_credentials(settings, base_dir=paths.base)
+                        if tg_token and tg_chat:
+                            send_telegram_message(
+                                tg_token,
+                                tg_chat,
+                                f"<b>🚀 [MySigner Webhook] Ký tự động thành công!</b>\n"
+                                f"Hook: <code>{hook['name']}</code>\n"
+                                f"App: <b>{result.ipa_info.display_name}</b> (<code>{result.ipa_info.bundle_id}</code>)\n"
+                                f"File: <code>{out_ipa.name}</code>"
+                                + (f"\nĐã cài: {', '.join(ok_devs)}" if ok_devs else ""),
+                            )
+                    except Exception as tg_exc:
+                        logger.warning("Webhook Telegram notify failed: %s", tg_exc)
 
-            if hook.get("notify_telegram", True) and settings.telegram_enabled:
-                try:
-                    tg_token, tg_chat = resolve_telegram_credentials(settings, base_dir=paths.base)
-                    if tg_token and tg_chat:
-                        send_telegram_message(
-                            tg_token,
-                            tg_chat,
-                            f"<b>🚀 [MySigner Webhook] Ký tự động thành công!</b>\n"
-                            f"Hook: <code>{hook['name']}</code>\n"
-                            f"App: <b>{result.ipa_info.display_name}</b> (<code>{result.ipa_info.bundle_id}</code>)\n"
-                            f"File: <code>{out_ipa.name}</code>"
-                            + (f"\nĐã cài: {', '.join(ok_devs)}" if ok_devs else ""),
-                        )
-                except Exception as tg_exc:
-                    logger.warning("Webhook Telegram notify failed: %s", tg_exc)
+                base_url = str(request.base_url).rstrip("/")
+                return {
+                    "ok": True,
+                    "hook": slug,
+                    "hook_name": hook["name"],
+                    "app_name": result.ipa_info.display_name,
+                    "bundle_id": result.ipa_info.bundle_id,
+                    "output_file": out_ipa.name,
+                    "download_url": f"{base_url}/api/download/{out_ipa.name}",
+                    "installed_devices": install_results,
+                }
 
-            base_url = str(request.base_url).rstrip("/")
-            return {
-                "ok": True,
-                "hook": slug,
-                "hook_name": hook["name"],
-                "app_name": result.ipa_info.display_name,
-                "bundle_id": result.ipa_info.bundle_id,
-                "output_file": out_ipa.name,
-                "download_url": f"{base_url}/api/download/{out_ipa.name}",
-                "installed_devices": install_results,
-            }
+            return await run_in_threadpool(_do_hook_sign)
         except HTTPException as exc:
             db.record_webhook_run(hook["id"], f"error: {exc.detail}")
             raise
         except Exception as exc:
-            db.record_webhook_run(hook["id"], f"error: {exc}")
-            logger.error("Webhook sign failed slug=%s: %s", slug, exc)
-            raise HTTPException(status_code=400, detail=str(exc))
+            err_text = f"{type(exc).__name__}: {exc}" if str(exc) else repr(exc)
+            db.record_webhook_run(hook["id"], f"error: {err_text}")
+            logger.exception("Webhook sign failed slug=%s: %s", slug, err_text)
+            raise HTTPException(status_code=400, detail=err_text)
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
 
