@@ -165,6 +165,45 @@ def test_webhook_crud_auth_trigger_rotate_delete(tmp_path: Path, monkeypatch) ->
     after = client.get("/api/webhooks").json()["webhooks"][0]
     assert after["trigger_count"] == 2
     assert after["last_status"].startswith("ok:")
+    assert after["notify_telegram"] is True
+
+    # 4b. Toggle notify_telegram off & verify Telegram is skipped
+    upd = client.put(f"/api/webhooks/{hook_id}", json={"notify_telegram": False})
+    assert upd.status_code == 200
+    assert upd.json()["webhook"]["notify_telegram"] is False
+    client.post(
+        "/api/config",
+        json={"telegram_enabled": True, "telegram_bot_token": "tok", "telegram_chat_id": "123"},
+    )
+    with (
+        patch("mysigner.web_ui.ensure_valid_session", return_value=MagicMock()),
+        patch("mysigner.web_ui.AppleDeveloperPortal", return_value=fake_portal),
+        patch("mysigner.web_ui.find_zsign", return_value=tmp_path / "zsign"),
+        patch("mysigner.web_ui.run_sign_ipa", side_effect=_fake_sign_ipa),
+        patch("mysigner.web_ui.device_install_ipa", return_value=fake_device),
+        patch("mysigner.web_ui.send_telegram_message") as mock_tg,
+    ):
+        assert (
+            client.post(
+                "/api/hooks/acme-ios",
+                headers={"Authorization": f"Bearer {token}"},
+                files={"ipa_file": ("App3.ipa", ipa_bytes)},
+            ).status_code
+            == 200
+        )
+        mock_tg.assert_not_called()
+
+        # Re-enable notify_telegram -> Telegram IS sent
+        client.put(f"/api/webhooks/{hook_id}", json={"notify_telegram": True})
+        assert (
+            client.post(
+                "/api/hooks/acme-ios",
+                headers={"Authorization": f"Bearer {token}"},
+                files={"ipa_file": ("App4.ipa", ipa_bytes)},
+            ).status_code
+            == 200
+        )
+        mock_tg.assert_called_once()
 
     # 5. Disable hook -> 403
     assert client.put(f"/api/webhooks/{hook_id}", json={"enabled": False}).status_code == 200

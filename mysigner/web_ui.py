@@ -102,6 +102,7 @@ class WebhookCreateRequest(BaseModel):
     install_after_sign: bool = True
     auto_refresh: bool = True
     remove_plugins: bool = False
+    notify_telegram: bool = True
     enabled: bool = True
     slug: str = ""
     token: str = ""
@@ -115,6 +116,7 @@ class WebhookUpdateRequest(BaseModel):
     install_after_sign: Optional[bool] = None
     auto_refresh: Optional[bool] = None
     remove_plugins: Optional[bool] = None
+    notify_telegram: Optional[bool] = None
     enabled: Optional[bool] = None
 
 
@@ -922,6 +924,7 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
             install_after_sign=body.install_after_sign,
             auto_refresh=body.auto_refresh,
             remove_plugins=body.remove_plugins,
+            notify_telegram=body.notify_telegram,
             enabled=body.enabled,
         )
         view = _public_hook_view(created, request)
@@ -941,6 +944,7 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
             install_after_sign=body.install_after_sign,
             auto_refresh=body.auto_refresh,
             remove_plugins=body.remove_plugins,
+            notify_telegram=body.notify_telegram,
             enabled=body.enabled,
         )
         if not updated:
@@ -1158,7 +1162,7 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
             db.record_webhook_run(hook["id"], status_msg)
             logger.info("Webhook sign OK: slug=%s app=%s file=%s", slug, result.ipa_info.display_name, out_ipa.name)
 
-            if settings.telegram_enabled:
+            if hook.get("notify_telegram", True) and settings.telegram_enabled:
                 try:
                     tg_token, tg_chat = resolve_telegram_credentials(settings, base_dir=paths.base)
                     if tg_token and tg_chat:

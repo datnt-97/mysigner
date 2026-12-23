@@ -122,6 +122,7 @@ class InstallationDB:
                     install_after_sign INTEGER NOT NULL DEFAULT 1,
                     auto_refresh INTEGER NOT NULL DEFAULT 1,
                     remove_plugins INTEGER NOT NULL DEFAULT 0,
+                    notify_telegram INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     last_triggered_at TEXT NOT NULL DEFAULT '',
                     last_status TEXT NOT NULL DEFAULT '',
@@ -136,6 +137,9 @@ class InstallationDB:
             icols = {r["name"] for r in conn.execute("PRAGMA table_info(installations)").fetchall()}
             if "last_warned_at" not in icols:
                 conn.execute("ALTER TABLE installations ADD COLUMN last_warned_at TEXT NOT NULL DEFAULT ''")
+            wcols = {r["name"] for r in conn.execute("PRAGMA table_info(webhooks)").fetchall()}
+            if "notify_telegram" not in wcols:
+                conn.execute("ALTER TABLE webhooks ADD COLUMN notify_telegram INTEGER NOT NULL DEFAULT 1")
 
     def cache_file(self, src: Path, suffix: str = "") -> Path:
         """Copy file into content-addressed cache directory."""
@@ -309,6 +313,7 @@ class InstallationDB:
             "install_after_sign": bool(row["install_after_sign"]),
             "auto_refresh": bool(row["auto_refresh"]),
             "remove_plugins": bool(row["remove_plugins"]),
+            "notify_telegram": bool(row["notify_telegram"]) if "notify_telegram" in row.keys() else True,
             "created_at": row["created_at"],
             "last_triggered_at": row["last_triggered_at"],
             "last_status": row["last_status"],
@@ -328,6 +333,7 @@ class InstallationDB:
         install_after_sign: bool = True,
         auto_refresh: bool = True,
         remove_plugins: bool = False,
+        notify_telegram: bool = True,
         enabled: bool = True,
     ) -> dict:
         now = _utc_now().isoformat()
@@ -338,9 +344,9 @@ class InstallationDB:
                 INSERT INTO webhooks (
                     slug, name, token_hash, token_preview, enabled,
                     apple_id, udids_json, bundle_id,
-                    install_after_sign, auto_refresh, remove_plugins, created_at
+                    install_after_sign, auto_refresh, remove_plugins, notify_telegram, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     slug.strip(),
@@ -354,6 +360,7 @@ class InstallationDB:
                     1 if install_after_sign else 0,
                     1 if auto_refresh else 0,
                     1 if remove_plugins else 0,
+                    1 if notify_telegram else 0,
                     now,
                 ),
             )
@@ -386,6 +393,7 @@ class InstallationDB:
         install_after_sign: Optional[bool] = None,
         auto_refresh: Optional[bool] = None,
         remove_plugins: Optional[bool] = None,
+        notify_telegram: Optional[bool] = None,
         enabled: Optional[bool] = None,
     ) -> Optional[dict]:
         current = self.get_webhook_by_id(hook_id)
@@ -398,13 +406,15 @@ class InstallationDB:
         new_install = install_after_sign if install_after_sign is not None else current["install_after_sign"]
         new_refresh = auto_refresh if auto_refresh is not None else current["auto_refresh"]
         new_rm_plugins = remove_plugins if remove_plugins is not None else current["remove_plugins"]
+        new_notify_tg = notify_telegram if notify_telegram is not None else current.get("notify_telegram", True)
         new_enabled = enabled if enabled is not None else current["enabled"]
         with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE webhooks SET
                     name = ?, apple_id = ?, udids_json = ?, bundle_id = ?,
-                    install_after_sign = ?, auto_refresh = ?, remove_plugins = ?, enabled = ?
+                    install_after_sign = ?, auto_refresh = ?, remove_plugins = ?,
+                    notify_telegram = ?, enabled = ?
                 WHERE id = ?
                 """,
                 (
@@ -415,6 +425,7 @@ class InstallationDB:
                     1 if new_install else 0,
                     1 if new_refresh else 0,
                     1 if new_rm_plugins else 0,
+                    1 if new_notify_tg else 0,
                     1 if new_enabled else 0,
                     hook_id,
                 ),

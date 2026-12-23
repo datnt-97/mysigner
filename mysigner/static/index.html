@@ -712,7 +712,7 @@
     <section id="tab-webhooks" class="panel">
       <div class="grid">
         <div class="card">
-          <h2>Tạo Hook nhận IPA &amp; ký tự động</h2>
+          <h2 id="hook-form-title">Tạo Hook nhận IPA &amp; ký tự động</h2>
           <p style="font-size:12px;color:var(--muted);margin-bottom:10px;">
             Dùng cho GitHub Actions / CI bên thứ ba: khi build xong sẽ POST file <code>.ipa</code> (hoặc JSON <code>ipa_url</code>) kèm Bearer Token vào Hook URL.
           </p>
@@ -738,7 +738,7 @@
                   <option value="">-- Đang tải --</option>
                 </select>
               </div>
-              <div>
+              <div id="hook-token-group">
                 <label>Bearer Token (tùy chọn)</label>
                 <input type="text" id="hook-token" placeholder="Tự sinh ms_... nếu để trống" />
               </div>
@@ -752,10 +752,14 @@
             <div class="checks">
               <label><input type="checkbox" id="hook-install" checked /> Tự động cài vào máy sau khi ký</label>
               <label><input type="checkbox" id="hook-refresh" checked /> Lưu Auto-Refresh 7 ngày</label>
+              <label><input type="checkbox" id="hook-notify-telegram" checked /> Thông báo Telegram</label>
               <label><input type="checkbox" id="hook-rm-plugins" /> Xóa PlugIns/Extensions</label>
             </div>
 
-            <button type="submit" class="btn btn-primary btn-full">Tạo Webhook</button>
+            <div class="row" style="margin-top:16px;">
+              <button type="submit" id="hook-submit-btn" class="btn btn-primary" style="padding:12px;font-size:14px;">Tạo Webhook</button>
+              <button type="button" id="hook-cancel-edit-btn" class="btn btn-secondary hidden" onclick="cancelEditWebhook()">Hủy sửa</button>
+            </div>
           </form>
         </div>
 
@@ -1254,11 +1258,59 @@
       document.getElementById('hook-out-gha').value = h.github_actions_yaml || '';
     }
 
+    let webhooksCache = [];
+    let editingHookId = null;
+
+    function resetHookForm() {
+      editingHookId = null;
+      const form = document.getElementById('webhook-create-form');
+      form.reset();
+      document.getElementById('hook-form-title').textContent = 'Tạo Hook nhận IPA & ký tự động';
+      document.getElementById('hook-submit-btn').textContent = 'Tạo Webhook';
+      document.getElementById('hook-cancel-edit-btn').classList.add('hidden');
+      document.getElementById('hook-slug').disabled = false;
+      document.getElementById('hook-token-group').classList.remove('hidden');
+      document.getElementById('hook-install').checked = true;
+      document.getElementById('hook-refresh').checked = true;
+      document.getElementById('hook-notify-telegram').checked = true;
+      document.querySelectorAll('.hook-udid-cb').forEach(c => { c.checked = false; });
+    }
+
+    function cancelEditWebhook() {
+      resetHookForm();
+    }
+
+    async function editWebhook(id) {
+      const h = webhooksCache.find(x => x.id === id);
+      if (!h) return;
+      await loadHookOptions();
+      editingHookId = h.id;
+      document.getElementById('hook-form-title').textContent = `Chỉnh sửa Webhook: ${h.name}`;
+      document.getElementById('hook-submit-btn').textContent = 'Lưu thay đổi';
+      document.getElementById('hook-cancel-edit-btn').classList.remove('hidden');
+      document.getElementById('hook-name').value = h.name || '';
+      document.getElementById('hook-slug').value = h.slug || '';
+      document.getElementById('hook-slug').disabled = true;
+      document.getElementById('hook-bundle').value = h.bundle_id || '';
+      document.getElementById('hook-apple-id').value = h.apple_id || '';
+      document.getElementById('hook-token-group').classList.add('hidden');
+      document.getElementById('hook-install').checked = !!h.install_after_sign;
+      document.getElementById('hook-refresh').checked = !!h.auto_refresh;
+      document.getElementById('hook-notify-telegram').checked = h.notify_telegram !== false;
+      document.getElementById('hook-rm-plugins').checked = !!h.remove_plugins;
+      const selected = new Set(h.udids || []);
+      document.querySelectorAll('.hook-udid-cb').forEach(c => {
+        c.checked = selected.has(c.value);
+      });
+      document.getElementById('tab-webhooks').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
     async function loadWebhooks() {
       const res = await fetch('/api/webhooks');
       const d = await res.json();
       const tbody = document.getElementById('webhooks-tbody');
       const list = d.webhooks || [];
+      webhooksCache = list;
       if (!list.length) {
         tbody.innerHTML = '<tr><td colspan="5" style="color:var(--muted);">Chưa có webhook nào.</td></tr>';
         return;
@@ -1267,6 +1319,9 @@
         const badge = h.enabled
           ? '<span class="badge">Đang bật</span>'
           : '<span class="badge err">Đang tắt</span>';
+        const tgBadge = (h.notify_telegram !== false)
+          ? '<span class="badge" style="margin-left:4px;">TG: Bật</span>'
+          : '<span class="badge err" style="margin-left:4px;">TG: Tắt</span>';
         const devTxt = (h.udids && h.udids.length)
           ? h.udids.map(u => `<code>${escapeHtml(u.slice(0, 12))}...</code>`).join(', ')
           : '<span style="color:var(--muted);">Tự chọn USB</span>';
@@ -1281,8 +1336,9 @@
               <span style="color:var(--muted);">Token: <code>${escapeHtml(h.token_preview)}</code></span>
             </td>
             <td style="font-size:12px;">${escapeHtml(h.apple_id || '(chưa đặt)')}<br/>${devTxt}</td>
-            <td style="font-size:12px;">${badge}<br/>${lastRun}</td>
+            <td style="font-size:12px;">${badge}${tgBadge}<br/>${lastRun}</td>
             <td style="white-space:nowrap;">
+              <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="editWebhook(${h.id})">Sửa</button>
               <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="copyRaw(${JSON.stringify(h.url).replace(/"/g, '&quot;')}, 'Webhook URL')">Copy URL</button>
               <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="toggleWebhook(${h.id}, ${h.enabled ? 'false' : 'true'})">${h.enabled ? 'Tắt' : 'Bật'}</button>
               <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="rotateWebhook(${h.id})">Xoay Token</button>
@@ -1297,15 +1353,31 @@
       const udids = Array.from(document.querySelectorAll('.hook-udid-cb:checked')).map(c => c.value);
       const payload = {
         name: document.getElementById('hook-name').value.trim(),
-        slug: document.getElementById('hook-slug').value.trim(),
         bundle_id: document.getElementById('hook-bundle').value.trim(),
         apple_id: document.getElementById('hook-apple-id').value.trim(),
-        token: document.getElementById('hook-token').value.trim(),
         udids,
         install_after_sign: document.getElementById('hook-install').checked,
         auto_refresh: document.getElementById('hook-refresh').checked,
+        notify_telegram: document.getElementById('hook-notify-telegram').checked,
         remove_plugins: document.getElementById('hook-rm-plugins').checked,
       };
+      if (editingHookId !== null) {
+        const res = await fetch(`/api/webhooks/${editingHookId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const d = await res.json();
+        if (!res.ok) {
+          alert('Lỗi cập nhật webhook: ' + (d.detail || JSON.stringify(d)));
+          return;
+        }
+        resetHookForm();
+        loadWebhooks();
+        return;
+      }
+      payload.slug = document.getElementById('hook-slug').value.trim();
+      payload.token = document.getElementById('hook-token').value.trim();
       const res = await fetch('/api/webhooks', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1317,9 +1389,7 @@
         return;
       }
       showHookSecret(d.webhook);
-      e.target.reset();
-      document.getElementById('hook-install').checked = true;
-      document.getElementById('hook-refresh').checked = true;
+      resetHookForm();
       loadWebhooks();
     });
 
