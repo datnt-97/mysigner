@@ -391,6 +391,7 @@
     <div class="tabs">
       <button class="tab-btn active" onclick="switchTab('sign', this)">Ký &amp; Cài Đặt IPA</button>
       <button class="tab-btn" onclick="switchTab('devices', this)">Thiết Bị &amp; Auto-Refresh</button>
+      <button class="tab-btn" onclick="switchTab('webhooks', this)">Webhook / CI</button>
       <button class="tab-btn" onclick="switchTab('account', this)">Tài Khoản Apple ID</button>
       <button class="tab-btn" onclick="switchTab('settings', this)">Cài Đặt &amp; Doctor</button>
     </div>
@@ -706,6 +707,108 @@
         <div id="sys-log-box" class="log-box" style="min-height:180px;max-height:320px;">Đang tải nhật ký...</div>
       </div>
     </section>
+
+    <!-- TAB 5: WEBHOOKS / CI -->
+    <section id="tab-webhooks" class="panel">
+      <div class="grid">
+        <div class="card">
+          <h2>Tạo Hook nhận IPA &amp; ký tự động</h2>
+          <p style="font-size:12px;color:var(--muted);margin-bottom:10px;">
+            Dùng cho GitHub Actions / CI bên thứ ba: khi build xong sẽ POST file <code>.ipa</code> (hoặc JSON <code>ipa_url</code>) kèm Bearer Token vào Hook URL.
+          </p>
+          <form id="webhook-create-form">
+            <label>Tên App / Tên Hook *</label>
+            <input type="text" id="hook-name" required placeholder="VD: MyBank App Release" />
+
+            <div class="row">
+              <div>
+                <label>Slug tùy chỉnh (tùy chọn)</label>
+                <input type="text" id="hook-slug" placeholder="Tự tạo nếu để trống" />
+              </div>
+              <div>
+                <label>Bundle ID ghi đè (tùy chọn)</label>
+                <input type="text" id="hook-bundle" placeholder="Giữ theo IPA gốc" />
+              </div>
+            </div>
+
+            <div class="row">
+              <div>
+                <label>Tài khoản Apple ID dùng để ký *</label>
+                <select id="hook-apple-id" required>
+                  <option value="">-- Đang tải --</option>
+                </select>
+              </div>
+              <div>
+                <label>Bearer Token (tùy chọn)</label>
+                <input type="text" id="hook-token" placeholder="Tự sinh ms_... nếu để trống" />
+              </div>
+            </div>
+
+            <label>Chọn máy iOS ký &amp; cài đặt</label>
+            <div id="hook-device-checkboxes" style="display:flex;flex-direction:column;gap:6px;background:var(--card-2);border:1px solid var(--border);border-radius:8px;padding:10px;max-height:150px;overflow-y:auto;">
+              <span style="font-size:12px;color:var(--muted);">Đang tải danh sách thiết bị...</span>
+            </div>
+
+            <div class="checks">
+              <label><input type="checkbox" id="hook-install" checked /> Tự động cài vào máy sau khi ký</label>
+              <label><input type="checkbox" id="hook-refresh" checked /> Lưu Auto-Refresh 7 ngày</label>
+              <label><input type="checkbox" id="hook-rm-plugins" /> Xóa PlugIns/Extensions</label>
+            </div>
+
+            <button type="submit" class="btn btn-primary btn-full">Tạo Webhook</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>Thông tin tích hợp (Copy để dùng chỗ khác)</h2>
+          <div id="hook-secret-empty" style="font-size:13px;color:var(--muted);padding:16px 0;">
+            Tạo mới một hook hoặc bấm <strong>Xoay Token</strong> ở danh sách bên dưới để lấy URL, Bearer Token, lệnh <code>curl</code> và snippet GitHub Actions.
+          </div>
+          <div id="hook-secret-panel" class="hidden">
+            <label>Webhook URL</label>
+            <div class="row">
+              <input type="text" id="hook-out-url" readonly />
+              <button type="button" class="btn btn-secondary" style="flex:0 0 auto;" onclick="copyText('hook-out-url', 'URL')">Copy URL</button>
+            </div>
+            <label>Bearer Token (chỉ hiện 1 lần khi tạo / xoay)</label>
+            <div class="row">
+              <input type="text" id="hook-out-token" readonly />
+              <button type="button" class="btn btn-secondary" style="flex:0 0 auto;" onclick="copyText('hook-out-token', 'Token')">Copy Token</button>
+            </div>
+            <label>Lệnh cURL mẫu</label>
+            <textarea id="hook-out-curl" rows="4" readonly style="font-family:Consolas,monospace;font-size:12px;"></textarea>
+            <button type="button" class="btn btn-secondary" style="margin-top:6px;" onclick="copyText('hook-out-curl', 'cURL')">Copy cURL</button>
+
+            <label style="margin-top:12px;">GitHub Actions Step YAML</label>
+            <textarea id="hook-out-gha" rows="7" readonly style="font-family:Consolas,monospace;font-size:12px;"></textarea>
+            <button type="button" class="btn btn-secondary" style="margin-top:6px;" onclick="copyText('hook-out-gha', 'GitHub Actions YAML')">Copy YAML</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h2 style="margin:0;">Danh sách Webhook đã cấu hình</h2>
+          <button class="btn btn-secondary" onclick="loadWebhooks()">Làm mới</button>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>App / Slug</th>
+                <th>URL &amp; Token</th>
+                <th>Tài khoản &amp; Máy ký</th>
+                <th>Trạng thái / Lần chạy</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="webhooks-tbody">
+              <tr><td colspan="5" style="color:var(--muted);">Chưa có webhook nào.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </div>
 
   <script>
@@ -715,6 +818,7 @@
       document.getElementById('tab-' + id).classList.add('active');
       btn.classList.add('active');
       if (id === 'devices') { refreshDevices(); loadInstallations(); }
+      if (id === 'webhooks') { loadWebhooks(); loadHookOptions(); }
       if (id === 'settings') { loadConfig(); loadDoctor(); loadLogs(); }
     }
 
@@ -1090,6 +1194,160 @@
       if (!confirm('Xóa toàn bộ nội dung log ' + src + '.log?')) return;
       await fetch(`/api/logs?source=${encodeURIComponent(src)}`, { method: 'DELETE' });
       loadLogs();
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, s => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[s]));
+    }
+
+    async function copyText(elId, label) {
+      const el = document.getElementById(elId);
+      try {
+        await navigator.clipboard.writeText(el.value);
+        alert('Đã copy ' + label + '!');
+      } catch (_) {
+        el.select();
+        document.execCommand('copy');
+        alert('Đã copy ' + label + '!');
+      }
+    }
+
+    async function copyRaw(text, label) {
+      try {
+        await navigator.clipboard.writeText(text);
+        alert('Đã copy ' + label + '!');
+      } catch (_) {
+        prompt('Copy ' + label + ':', text);
+      }
+    }
+
+    async function loadHookOptions() {
+      const [docRes, devRes] = await Promise.all([fetch('/api/doctor'), fetch('/api/devices')]);
+      const doc = await docRes.json();
+      const dev = await devRes.json();
+
+      const sel = document.getElementById('hook-apple-id');
+      sel.innerHTML = doc.sessions.length
+        ? doc.sessions.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('')
+        : '<option value="">-- Chưa đăng nhập Apple ID --</option>';
+
+      const box = document.getElementById('hook-device-checkboxes');
+      if (!dev.devices || !dev.devices.length) {
+        box.innerHTML = '<span style="font-size:12px;color:var(--muted);">Chưa thấy thiết bị (nếu để trống sẽ tự dùng máy USB khi hook chạy).</span>';
+        return;
+      }
+      box.innerHTML = dev.devices.map(item => `
+        <label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);font-size:12px;cursor:pointer;">
+          <input type="checkbox" class="hook-udid-cb" value="${escapeHtml(item.udid)}" />
+          <span><strong>${escapeHtml(item.name || item.udid)}</strong> — <code>${escapeHtml(item.udid)}</code> (${escapeHtml(item.connection_type || 'USB')})</span>
+        </label>`).join('');
+    }
+
+    function showHookSecret(h) {
+      document.getElementById('hook-secret-empty').classList.add('hidden');
+      document.getElementById('hook-secret-panel').classList.remove('hidden');
+      document.getElementById('hook-out-url').value = h.url || '';
+      document.getElementById('hook-out-token').value = h.token || '';
+      document.getElementById('hook-out-curl').value = h.curl_example || '';
+      document.getElementById('hook-out-gha').value = h.github_actions_yaml || '';
+    }
+
+    async function loadWebhooks() {
+      const res = await fetch('/api/webhooks');
+      const d = await res.json();
+      const tbody = document.getElementById('webhooks-tbody');
+      const list = d.webhooks || [];
+      if (!list.length) {
+        tbody.innerHTML = '<tr><td colspan="5" style="color:var(--muted);">Chưa có webhook nào.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = list.map(h => {
+        const badge = h.enabled
+          ? '<span class="badge">Đang bật</span>'
+          : '<span class="badge err">Đang tắt</span>';
+        const devTxt = (h.udids && h.udids.length)
+          ? h.udids.map(u => `<code>${escapeHtml(u.slice(0, 12))}...</code>`).join(', ')
+          : '<span style="color:var(--muted);">Tự chọn USB</span>';
+        const lastRun = h.last_triggered_at
+          ? `${escapeHtml(h.last_triggered_at.slice(0, 19).replace('T', ' '))} (${h.trigger_count} lần)<br/><span style="font-size:11px;color:var(--muted);">${escapeHtml(h.last_status)}</span>`
+          : '<span style="color:var(--muted);">Chưa chạy</span>';
+        return `
+          <tr>
+            <td><strong>${escapeHtml(h.name)}</strong><br/><code style="font-size:11px;color:var(--muted);">${escapeHtml(h.slug)}</code></td>
+            <td style="font-size:12px;">
+              <code style="word-break:break-all;">${escapeHtml(h.url)}</code><br/>
+              <span style="color:var(--muted);">Token: <code>${escapeHtml(h.token_preview)}</code></span>
+            </td>
+            <td style="font-size:12px;">${escapeHtml(h.apple_id || '(chưa đặt)')}<br/>${devTxt}</td>
+            <td style="font-size:12px;">${badge}<br/>${lastRun}</td>
+            <td style="white-space:nowrap;">
+              <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="copyRaw(${JSON.stringify(h.url).replace(/"/g, '&quot;')}, 'Webhook URL')">Copy URL</button>
+              <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="toggleWebhook(${h.id}, ${h.enabled ? 'false' : 'true'})">${h.enabled ? 'Tắt' : 'Bật'}</button>
+              <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="rotateWebhook(${h.id})">Xoay Token</button>
+              <button class="btn btn-danger" style="padding:4px 8px;font-size:11px;" onclick="deleteWebhook(${h.id})">Xóa</button>
+            </td>
+          </tr>`;
+      }).join('');
+    }
+
+    document.getElementById('webhook-create-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const udids = Array.from(document.querySelectorAll('.hook-udid-cb:checked')).map(c => c.value);
+      const payload = {
+        name: document.getElementById('hook-name').value.trim(),
+        slug: document.getElementById('hook-slug').value.trim(),
+        bundle_id: document.getElementById('hook-bundle').value.trim(),
+        apple_id: document.getElementById('hook-apple-id').value.trim(),
+        token: document.getElementById('hook-token').value.trim(),
+        udids,
+        install_after_sign: document.getElementById('hook-install').checked,
+        auto_refresh: document.getElementById('hook-refresh').checked,
+        remove_plugins: document.getElementById('hook-rm-plugins').checked,
+      };
+      const res = await fetch('/api/webhooks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        alert('Lỗi tạo webhook: ' + (d.detail || JSON.stringify(d)));
+        return;
+      }
+      showHookSecret(d.webhook);
+      e.target.reset();
+      document.getElementById('hook-install').checked = true;
+      document.getElementById('hook-refresh').checked = true;
+      loadWebhooks();
+    });
+
+    async function toggleWebhook(id, enabled) {
+      await fetch(`/api/webhooks/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      loadWebhooks();
+    }
+
+    async function rotateWebhook(id) {
+      if (!confirm('Tạo token mới cho webhook này? Token cũ sẽ ngừng hoạt động ngay lập tức.')) return;
+      const res = await fetch(`/api/webhooks/${id}/rotate`, { method: 'POST' });
+      const d = await res.json();
+      if (res.ok && d.ok) {
+        showHookSecret(d.webhook);
+        loadWebhooks();
+      } else {
+        alert(d.detail || 'Không xoay được token.');
+      }
+    }
+
+    async function deleteWebhook(id) {
+      if (!confirm('Xóa webhook này?')) return;
+      await fetch(`/api/webhooks/${id}`, { method: 'DELETE' });
+      loadWebhooks();
     }
 
     loadDoctor();
