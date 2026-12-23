@@ -1196,30 +1196,46 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
                         )
 
                 ok_devs = [r["device"] for r in install_results if r["ok"]]
-                status_msg = f"ok: {result.output_ipa.name}" + (
-                    f" -> {', '.join(ok_devs)}" if ok_devs else ""
-                )
+                fail_devs = [r for r in install_results if not r["ok"]]
+                status_parts = [f"ok: {result.output_ipa.name}"]
+                if ok_devs:
+                    status_parts.append(f"installed: {', '.join(ok_devs)}")
+                if fail_devs:
+                    status_parts.append(
+                        f"install_failed: {', '.join(r['device'] for r in fail_devs)}"
+                    )
+                status_msg = " | ".join(status_parts)
                 db.record_webhook_run(hook["id"], status_msg)
                 logger.info(
-                    "Webhook sign OK: slug=%s app=%s file=%s",
+                    "Webhook sign OK: slug=%s app=%s file=%s ok_devs=%d fail_devs=%d",
                     slug,
                     result.ipa_info.display_name,
                     out_ipa.name,
+                    len(ok_devs),
+                    len(fail_devs),
                 )
 
                 if hook.get("notify_telegram", True) and settings.telegram_enabled:
                     try:
                         tg_token, tg_chat = resolve_telegram_credentials(settings, base_dir=paths.base)
                         if tg_token and tg_chat:
-                            send_telegram_message(
-                                tg_token,
-                                tg_chat,
-                                f"<b>🚀 [MySigner Webhook] Ký tự động thành công!</b>\n"
-                                f"Hook: <code>{hook['name']}</code>\n"
-                                f"App: <b>{result.ipa_info.display_name}</b> (<code>{result.ipa_info.bundle_id}</code>)\n"
-                                f"File: <code>{out_ipa.name}</code>"
-                                + (f"\nĐã cài: {', '.join(ok_devs)}" if ok_devs else ""),
+                            title = (
+                                "<b>⚠️ [MySigner Webhook] Ký xong (có máy cài lỗi)</b>"
+                                if fail_devs
+                                else "<b>🚀 [MySigner Webhook] Ký tự động thành công!</b>"
                             )
+                            lines = [
+                                title,
+                                f"Hook: <code>{hook['name']}</code>",
+                                f"App: <b>{result.ipa_info.display_name}</b> (<code>{result.ipa_info.bundle_id}</code>)",
+                                f"File: <code>{out_ipa.name}</code>",
+                            ]
+                            if ok_devs:
+                                lines.append(f"✅ Đã cài: {', '.join(ok_devs)}")
+                            for r in fail_devs:
+                                err_detail = (r.get("error") or "Không rõ lỗi").strip()
+                                lines.append(f"❌ Cài lỗi ({r['device']}): <code>{err_detail[:200]}</code>")
+                            send_telegram_message(tg_token, tg_chat, "\n".join(lines))
                     except Exception as tg_exc:
                         logger.warning("Webhook Telegram notify failed: %s", tg_exc)
 
