@@ -148,9 +148,10 @@ def test_webhook_crud_auth_trigger_rotate_delete(tmp_path: Path, monkeypatch) ->
         patch("mysigner.web_ui.device_install_ipa", return_value=fake_device),
     ):
         # Test via anonymous client (no GUI cookie — only webhook Bearer token)
+        # Use ?sync=1 to verify full signing/install response synchronously
         anon = TestClient(client.app)
         trig = anon.post(
-            "/api/hooks/acme-ios",
+            "/api/hooks/acme-ios?sync=1",
             headers={"Authorization": f"Bearer {token}"},
             files={"ipa_file": ("App.ipa", ipa_bytes)},
         )
@@ -161,17 +162,32 @@ def test_webhook_crud_auth_trigger_rotate_delete(tmp_path: Path, monkeypatch) ->
         assert data["installed_devices"][0]["ok"] is True
         assert data["download_url"].endswith("/api/download/App_signed.ipa")
 
-        # Also accept X-Webhook-Token header
+        # Also accept X-Webhook-Token header (sync)
         trig2 = anon.post(
-            "/api/hooks/acme-ios",
+            "/api/hooks/acme-ios?sync=1",
             headers={"X-Webhook-Token": token},
             files={"ipa_file": ("App2.ipa", ipa_bytes)},
         )
         assert trig2.status_code == 200
 
+        # Default async mode returns 202 Accepted immediately (avoids Cloudflare 524)
+        trig_async = anon.post(
+            "/api/hooks/acme-ios",
+            headers={"Authorization": f"Bearer {token}"},
+            files={"ipa_file": ("AppAsync.ipa", ipa_bytes)},
+        )
+        assert trig_async.status_code == 202, trig_async.text
+        assert trig_async.json()["status"] == "queued"
+        import time
+        for _ in range(20):
+            cur = client.get("/api/webhooks").json()["webhooks"][0]
+            if cur["last_status"].startswith("ok:"):
+                break
+            time.sleep(0.05)
+
     # Verify trigger count & last_status updated
     after = client.get("/api/webhooks").json()["webhooks"][0]
-    assert after["trigger_count"] == 2
+    assert after["trigger_count"] >= 3
     assert after["last_status"].startswith("ok:")
     assert after["notify_telegram"] is True
 
@@ -193,7 +209,7 @@ def test_webhook_crud_auth_trigger_rotate_delete(tmp_path: Path, monkeypatch) ->
     ):
         assert (
             client.post(
-                "/api/hooks/acme-ios",
+                "/api/hooks/acme-ios?sync=1",
                 headers={"Authorization": f"Bearer {token}"},
                 files={"ipa_file": ("App3.ipa", ipa_bytes)},
             ).status_code
@@ -205,7 +221,7 @@ def test_webhook_crud_auth_trigger_rotate_delete(tmp_path: Path, monkeypatch) ->
         client.put(f"/api/webhooks/{hook_id}", json={"notify_telegram": True})
         assert (
             client.post(
-                "/api/hooks/acme-ios",
+                "/api/hooks/acme-ios?sync=1",
                 headers={"Authorization": f"Bearer {token}"},
                 files={"ipa_file": ("App4.ipa", ipa_bytes)},
             ).status_code

@@ -10,6 +10,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import threading
 import time
 from collections import defaultdict
 from logging.handlers import RotatingFileHandler
@@ -1048,7 +1049,7 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
         return request.headers.get("x-webhook-token", "").strip()
 
     @web.post("/api/hooks/{slug}")
-    async def api_hook_trigger(slug: str, request: Request) -> Dict[str, Any]:
+    async def api_hook_trigger(slug: str, request: Request) -> Response:
         hook = db.get_webhook_by_slug(slug)
         if not hook:
             raise HTTPException(status_code=404, detail="Webhook không tồn tại.")
@@ -1063,6 +1064,7 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
 
         settings = paths.load_settings()
         work_dir = Path(tempfile.mkdtemp(prefix="mysigner_hook_"))
+        handed_off_to_bg = False
         try:
             content_type = (request.headers.get("content-type") or "").lower()
             override_app_name = ""
@@ -1281,7 +1283,47 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
                     "installed_devices": install_results,
                 }
 
-            return await run_in_threadpool(_do_hook_sign)
+            wait_sync = request.query_params.get("sync", "").lower() in ("1", "true", "yes")
+            if wait_sync:
+                return JSONResponse(await run_in_threadpool(_do_hook_sign), status_code=200)
+
+            def _bg_worker() -> None:
+                try:
+                    _do_hook_sign()
+                except Exception as exc:
+                    err_text = f"{type(exc).__name__}: {exc}" if str(exc) else repr(exc)
+                    db.record_webhook_run(hook["id"], f"error: {err_text}")
+                    logger.exception("Webhook background sign failed slug=%s: %s", slug, err_text)
+                    if hook.get("notify_telegram", True) and settings.telegram_enabled:
+                        try:
+                            tg_token, tg_chat = resolve_telegram_credentials(settings, base_dir=paths.base)
+                            if tg_token and tg_chat:
+                                send_telegram_message(
+                                    tg_token,
+                                    tg_chat,
+                                    f"<b>❌ [MySigner Webhook] Ký tự động thất bại!</b>\n"
+                                    f"Hook: <code>{hook['name']}</code> (<code>{slug}</code>)\n"
+                                    f"Lỗi: <code>{err_text[:300]}</code>",
+                                )
+                        except Exception as tg_exc:
+                            logger.warning("Webhook error Telegram notify failed: %s", tg_exc)
+                finally:
+                    shutil.rmtree(work_dir, ignore_errors=True)
+
+            db.record_webhook_run(hook["id"], f"queued: {ipa_path.name}")
+            threading.Thread(target=_bg_worker, name=f"hook-{slug}", daemon=True).start()
+            handed_off_to_bg = True
+            return JSONResponse(
+                {
+                    "ok": True,
+                    "status": "queued",
+                    "hook": slug,
+                    "hook_name": hook["name"],
+                    "file": ipa_path.name,
+                    "message": "Đã nhận file IPA và đang ký/cài đặt ở nền. Kết quả sẽ báo qua Telegram và mục Webhook / CI.",
+                },
+                status_code=202,
+            )
         except HTTPException as exc:
             db.record_webhook_run(hook["id"], f"error: {exc.detail}")
             raise
@@ -1291,6 +1333,7 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
             logger.exception("Webhook sign failed slug=%s: %s", slug, err_text)
             raise HTTPException(status_code=400, detail=err_text)
         finally:
-            shutil.rmtree(work_dir, ignore_errors=True)
+            if not handed_off_to_bg:
+                shutil.rmtree(work_dir, ignore_errors=True)
 
     return web
