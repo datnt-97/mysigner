@@ -972,6 +972,44 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
         logger.info("Deleted webhook id=%d", hook_id)
         return {"ok": True}
 
+    @web.post("/api/webhooks/{hook_id}/test-telegram")
+    def api_test_webhook_telegram(hook_id: int) -> Dict[str, Any]:
+        hook = db.get_webhook_by_id(hook_id)
+        if not hook:
+            raise HTTPException(status_code=404, detail="Không tìm thấy webhook.")
+        settings = paths.load_settings()
+        if not settings.telegram_enabled:
+            raise HTTPException(status_code=400, detail="Chưa bật Telegram trong tab Cài Đặt.")
+        if not hook.get("notify_telegram", True):
+            raise HTTPException(
+                status_code=400,
+                detail="Webhook này đang tắt checkbox 'Thông báo Telegram'. Hãy bấm Sửa để bật lại trước khi test.",
+            )
+        tg_token, tg_chat = resolve_telegram_credentials(settings, base_dir=paths.base)
+        if not tg_token or not tg_chat:
+            raise HTTPException(
+                status_code=400,
+                detail="Thiếu Telegram Bot Token hoặc Chat ID trong tab Cài Đặt.",
+            )
+        udid_count = len(hook.get("udids") or [])
+        dev_label = f"{udid_count} thiết bị" if udid_count else "Tự chọn USB"
+        status_label = "Đang bật" if hook.get("enabled") else "Đang tắt"
+        try:
+            send_telegram_message(
+                tg_token,
+                tg_chat,
+                f"<b>🔔 [MySigner Webhook] Test thông báo Telegram</b>\n"
+                f"Hook: <b>{hook['name']}</b> (<code>{hook['slug']}</code>)\n"
+                f"Apple ID: <code>{hook['apple_id'] or '(chưa đặt)'}</code>\n"
+                f"Máy ký: {dev_label}\n"
+                f"Trạng thái hook: {status_label}",
+            )
+            logger.info("Sent test Telegram message for webhook id=%d slug=%s", hook_id, hook["slug"])
+            return {"ok": True, "message": f"Đã gửi tin nhắn test Telegram cho hook '{hook['name']}'!"}
+        except Exception as exc:
+            logger.error("Webhook Telegram test failed id=%d: %s", hook_id, exc)
+            raise HTTPException(status_code=400, detail=str(exc))
+
     def _extract_hook_token(request: Request) -> str:
         auth = request.headers.get("authorization", "")
         if auth.lower().startswith("bearer "):

@@ -205,6 +205,23 @@ def test_webhook_crud_auth_trigger_rotate_delete(tmp_path: Path, monkeypatch) ->
         )
         mock_tg.assert_called_once()
 
+    # 4c. Manual Test Telegram button endpoint
+    assert client.post("/api/webhooks/9999/test-telegram").status_code == 404
+    client.put(f"/api/webhooks/{hook_id}", json={"notify_telegram": False})
+    assert client.post(f"/api/webhooks/{hook_id}/test-telegram").status_code == 400
+    client.put(f"/api/webhooks/{hook_id}", json={"notify_telegram": True})
+    client.post("/api/config", json={"telegram_enabled": False})
+    assert client.post(f"/api/webhooks/{hook_id}/test-telegram").status_code == 400
+    client.post(
+        "/api/config",
+        json={"telegram_enabled": True, "telegram_bot_token": "tok", "telegram_chat_id": "123"},
+    )
+    with patch("mysigner.web_ui.send_telegram_message") as mock_tg_test:
+        test_res = client.post(f"/api/webhooks/{hook_id}/test-telegram")
+        assert test_res.status_code == 200
+        assert test_res.json()["ok"] is True
+        mock_tg_test.assert_called_once()
+
     # 5. Disable hook -> 403
     assert client.put(f"/api/webhooks/{hook_id}", json={"enabled": False}).status_code == 200
     assert (

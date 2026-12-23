@@ -1339,6 +1339,7 @@
             <td style="font-size:12px;">${badge}${tgBadge}<br/>${lastRun}</td>
             <td style="white-space:nowrap;">
               <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="editWebhook(${h.id})">Sửa</button>
+              <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="testWebhookTelegram(${h.id})">Test TG</button>
               <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="copyRaw(${JSON.stringify(h.url).replace(/"/g, '&quot;')}, 'Webhook URL')">Copy URL</button>
               <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="toggleWebhook(${h.id}, ${h.enabled ? 'false' : 'true'})">${h.enabled ? 'Tắt' : 'Bật'}</button>
               <button class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" onclick="rotateWebhook(${h.id})">Xoay Token</button>
@@ -1412,6 +1413,12 @@
       } else {
         alert(d.detail || 'Không xoay được token.');
       }
+    }
+
+    async function testWebhookTelegram(id) {
+      const res = await fetch(`/api/webhooks/${id}/test-telegram`, { method: 'POST' });
+      const d = await res.json();
+      alert(d.message || d.detail || 'Không gửi được Telegram.');
     }
 
     async function deleteWebhook(id) {
