@@ -108,6 +108,25 @@ class InstallationDB:
                     last_warned_at TEXT NOT NULL DEFAULT '',
                     UNIQUE(udid, bundle_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS webhooks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    slug TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    token_hash TEXT NOT NULL,
+                    token_preview TEXT NOT NULL DEFAULT '',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    apple_id TEXT NOT NULL DEFAULT '',
+                    udids_json TEXT NOT NULL DEFAULT '[]',
+                    bundle_id TEXT NOT NULL DEFAULT '',
+                    install_after_sign INTEGER NOT NULL DEFAULT 1,
+                    auto_refresh INTEGER NOT NULL DEFAULT 1,
+                    remove_plugins INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    last_triggered_at TEXT NOT NULL DEFAULT '',
+                    last_status TEXT NOT NULL DEFAULT '',
+                    trigger_count INTEGER NOT NULL DEFAULT 0
+                );
                 """
             )
             # Safe migrations for existing databases
@@ -273,6 +292,162 @@ class InstallationDB:
     def delete_installation(self, record_id: int) -> bool:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM installations WHERE id = ?", (record_id,))
+            return cur.rowcount > 0
+
+    @staticmethod
+    def _row_to_webhook(row: sqlite3.Row) -> dict:
+        return {
+            "id": int(row["id"]),
+            "slug": row["slug"],
+            "name": row["name"],
+            "token_hash": row["token_hash"],
+            "token_preview": row["token_preview"],
+            "enabled": bool(row["enabled"]),
+            "apple_id": row["apple_id"],
+            "udids": json.loads(row["udids_json"] or "[]"),
+            "bundle_id": row["bundle_id"],
+            "install_after_sign": bool(row["install_after_sign"]),
+            "auto_refresh": bool(row["auto_refresh"]),
+            "remove_plugins": bool(row["remove_plugins"]),
+            "created_at": row["created_at"],
+            "last_triggered_at": row["last_triggered_at"],
+            "last_status": row["last_status"],
+            "trigger_count": int(row["trigger_count"]),
+        }
+
+    def create_webhook(
+        self,
+        *,
+        slug: str,
+        name: str,
+        token_hash: str,
+        token_preview: str,
+        apple_id: str = "",
+        udids: Optional[List[str]] = None,
+        bundle_id: str = "",
+        install_after_sign: bool = True,
+        auto_refresh: bool = True,
+        remove_plugins: bool = False,
+        enabled: bool = True,
+    ) -> dict:
+        now = _utc_now().isoformat()
+        clean_udids = [u.strip() for u in (udids or []) if u.strip()]
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO webhooks (
+                    slug, name, token_hash, token_preview, enabled,
+                    apple_id, udids_json, bundle_id,
+                    install_after_sign, auto_refresh, remove_plugins, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    slug.strip(),
+                    name.strip(),
+                    token_hash,
+                    token_preview,
+                    1 if enabled else 0,
+                    apple_id.strip(),
+                    json.dumps(clean_udids),
+                    bundle_id.strip(),
+                    1 if install_after_sign else 0,
+                    1 if auto_refresh else 0,
+                    1 if remove_plugins else 0,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM webhooks WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return self._row_to_webhook(row)
+
+    def list_webhooks(self) -> List[dict]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM webhooks ORDER BY id DESC").fetchall()
+        return [self._row_to_webhook(r) for r in rows]
+
+    def get_webhook_by_id(self, hook_id: int) -> Optional[dict]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM webhooks WHERE id = ?", (hook_id,)).fetchone()
+        return self._row_to_webhook(row) if row else None
+
+    def get_webhook_by_slug(self, slug: str) -> Optional[dict]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM webhooks WHERE slug = ?", (slug.strip(),)).fetchone()
+        return self._row_to_webhook(row) if row else None
+
+    def update_webhook(
+        self,
+        hook_id: int,
+        *,
+        name: Optional[str] = None,
+        apple_id: Optional[str] = None,
+        udids: Optional[List[str]] = None,
+        bundle_id: Optional[str] = None,
+        install_after_sign: Optional[bool] = None,
+        auto_refresh: Optional[bool] = None,
+        remove_plugins: Optional[bool] = None,
+        enabled: Optional[bool] = None,
+    ) -> Optional[dict]:
+        current = self.get_webhook_by_id(hook_id)
+        if not current:
+            return None
+        new_name = name.strip() if name is not None else current["name"]
+        new_apple_id = apple_id.strip() if apple_id is not None else current["apple_id"]
+        new_udids = [u.strip() for u in udids if u.strip()] if udids is not None else current["udids"]
+        new_bundle_id = bundle_id.strip() if bundle_id is not None else current["bundle_id"]
+        new_install = install_after_sign if install_after_sign is not None else current["install_after_sign"]
+        new_refresh = auto_refresh if auto_refresh is not None else current["auto_refresh"]
+        new_rm_plugins = remove_plugins if remove_plugins is not None else current["remove_plugins"]
+        new_enabled = enabled if enabled is not None else current["enabled"]
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE webhooks SET
+                    name = ?, apple_id = ?, udids_json = ?, bundle_id = ?,
+                    install_after_sign = ?, auto_refresh = ?, remove_plugins = ?, enabled = ?
+                WHERE id = ?
+                """,
+                (
+                    new_name,
+                    new_apple_id,
+                    json.dumps(new_udids),
+                    new_bundle_id,
+                    1 if new_install else 0,
+                    1 if new_refresh else 0,
+                    1 if new_rm_plugins else 0,
+                    1 if new_enabled else 0,
+                    hook_id,
+                ),
+            )
+            row = conn.execute("SELECT * FROM webhooks WHERE id = ?", (hook_id,)).fetchone()
+        return self._row_to_webhook(row) if row else None
+
+    def rotate_webhook_token(self, hook_id: int, new_token_hash: str, new_token_preview: str) -> Optional[dict]:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE webhooks SET token_hash = ?, token_preview = ? WHERE id = ?",
+                (new_token_hash, new_token_preview, hook_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM webhooks WHERE id = ?", (hook_id,)).fetchone()
+        return self._row_to_webhook(row) if row else None
+
+    def record_webhook_run(self, hook_id: int, status: str) -> None:
+        now = _utc_now().isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE webhooks
+                SET last_triggered_at = ?, last_status = ?, trigger_count = trigger_count + 1
+                WHERE id = ?
+                """,
+                (now, status[:500], hook_id),
+            )
+
+    def delete_webhook(self, hook_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM webhooks WHERE id = ?", (hook_id,))
             return cur.rowcount > 0
 
     @staticmethod

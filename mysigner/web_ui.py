@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import os
+import re
+import secrets
 import shutil
 import tempfile
 import time
@@ -11,7 +15,9 @@ from collections import defaultdict
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
+import requests
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
@@ -86,6 +92,91 @@ class GuiLoginRequest(BaseModel):
 class ExportSessionRequest(BaseModel):
     password: str = ""
     include_certs: bool = True
+
+
+class WebhookCreateRequest(BaseModel):
+    name: str
+    apple_id: str = ""
+    udids: List[str] = []
+    bundle_id: str = ""
+    install_after_sign: bool = True
+    auto_refresh: bool = True
+    remove_plugins: bool = False
+    enabled: bool = True
+    slug: str = ""
+    token: str = ""
+
+
+class WebhookUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    apple_id: Optional[str] = None
+    udids: Optional[List[str]] = None
+    bundle_id: Optional[str] = None
+    install_after_sign: Optional[bool] = None
+    auto_refresh: Optional[bool] = None
+    remove_plugins: Optional[bool] = None
+    enabled: Optional[bool] = None
+
+
+MAX_HOOK_IPA_BYTES = 500 * 1024 * 1024  # 500 MB
+
+
+def _hash_hook_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _mask_hook_token(token: str) -> str:
+    if len(token) <= 10:
+        return "***"
+    return f"{token[:6]}...{token[-4:]}"
+
+
+def _generate_hook_token() -> str:
+    return f"ms_{secrets.token_urlsafe(24)}"
+
+
+def _slugify_hook_name(name: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:28] or "app"
+    return f"{base}-{secrets.token_hex(3)}"
+
+
+def _build_hook_snippets(hook_url: str, app_name: str, token_display: str) -> Dict[str, str]:
+    curl_example = (
+        f'curl -X POST "{hook_url}" \\\n'
+        f'  -H "Authorization: Bearer {token_display}" \\\n'
+        f'  -F "ipa_file=@build/App.ipa"'
+    )
+    gha_yaml = (
+        f"      - name: Upload & Auto-Sign IPA ({app_name})\n"
+        f"        if: success()\n"
+        f"        run: |\n"
+        f'          curl --fail-with-body -X POST "{hook_url}" \\\n'
+        f'            -H "Authorization: Bearer ${{{{ secrets.MYSIGNER_HOOK_TOKEN }}}}" \\\n'
+        f'            -F "ipa_file=@build/App.ipa"'
+    )
+    return {"curl_example": curl_example, "github_actions_yaml": gha_yaml}
+
+
+def _download_ipa_from_url(url: str, dest_path: Path, bearer_token: str = "") -> None:
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("ipa_url phải là địa chỉ http:// hoặc https:// hợp lệ.")
+    headers: Dict[str, str] = {}
+    if bearer_token.strip():
+        headers["Authorization"] = f"Bearer {bearer_token.strip()}"
+    with requests.get(url.strip(), headers=headers, stream=True, timeout=180) as resp:
+        resp.raise_for_status()
+        total = 0
+        with dest_path.open("wb") as f:
+            for chunk in resp.iter_content(chunk_size=1024 * 256):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > MAX_HOOK_IPA_BYTES:
+                    raise ValueError("File IPA vượt quá giới hạn 500 MB.")
+                f.write(chunk)
+    if total == 0:
+        raise ValueError("File tải về từ ipa_url bị rỗng.")
 
 
 def _setup_web_logger(log_path: Path) -> logging.Logger:
@@ -172,7 +263,9 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
 
     @web.middleware("http")
     async def security_middleware(request: Request, call_next: Any) -> Response:
-        if request.url.path.startswith("/api/") and request.url.path not in PUBLIC_API_PATHS:
+        path = request.url.path
+        is_hook_trigger = path.startswith("/api/hooks/") and request.method == "POST"
+        if path.startswith("/api/") and path not in PUBLIC_API_PATHS and not is_hook_trigger:
             if not _is_authenticated(request):
                 return JSONResponse(status_code=401, content={"detail": "Yêu cầu đăng nhập JWT."})
         response = await call_next(request)
@@ -785,5 +878,321 @@ def create_web_app(base_dir: Path | None = None) -> FastAPI:
         if target_log.is_file():
             target_log.write_text("", encoding="utf-8")
         return {"ok": True}
+
+    def _public_hook_view(hook: Dict[str, Any], request: Request) -> Dict[str, Any]:
+        base = str(request.base_url).rstrip("/")
+        url = f"{base}/api/hooks/{hook['slug']}"
+        out = {k: v for k, v in hook.items() if k != "token_hash"}
+        out["url"] = url
+        out.update(_build_hook_snippets(url, hook["name"], "<TOKEN>"))
+        return out
+
+    @web.get("/api/webhooks")
+    def api_list_webhooks(request: Request) -> Dict[str, Any]:
+        hooks = [_public_hook_view(h, request) for h in db.list_webhooks()]
+        return {"ok": True, "webhooks": hooks}
+
+    @web.post("/api/webhooks")
+    def api_create_webhook(body: WebhookCreateRequest, request: Request) -> Dict[str, Any]:
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Vui lòng nhập tên app / tên webhook.")
+        raw_slug = body.slug.strip()
+        if raw_slug:
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{1,48}", raw_slug):
+                raise HTTPException(status_code=400, detail="Slug chỉ gồm chữ, số, dấu - hoặc _ (2-49 ký tự).")
+            slug = raw_slug.lower()
+        else:
+            slug = _slugify_hook_name(name)
+        if db.get_webhook_by_slug(slug):
+            raise HTTPException(status_code=409, detail=f"Slug '{slug}' đã tồn tại, hãy chọn tên khác.")
+
+        raw_token = body.token.strip() or _generate_hook_token()
+        if len(raw_token) < 8:
+            raise HTTPException(status_code=400, detail="Token phải có ít nhất 8 ký tự.")
+
+        created = db.create_webhook(
+            slug=slug,
+            name=name,
+            token_hash=_hash_hook_token(raw_token),
+            token_preview=_mask_hook_token(raw_token),
+            apple_id=body.apple_id.strip(),
+            udids=body.udids,
+            bundle_id=body.bundle_id.strip(),
+            install_after_sign=body.install_after_sign,
+            auto_refresh=body.auto_refresh,
+            remove_plugins=body.remove_plugins,
+            enabled=body.enabled,
+        )
+        view = _public_hook_view(created, request)
+        view["token"] = raw_token  # Shown once upon creation
+        view.update(_build_hook_snippets(view["url"], created["name"], raw_token))
+        logger.info("Created webhook slug=%s name=%s devices=%d", slug, name, len(created["udids"]))
+        return {"ok": True, "webhook": view}
+
+    @web.put("/api/webhooks/{hook_id}")
+    def api_update_webhook(hook_id: int, body: WebhookUpdateRequest, request: Request) -> Dict[str, Any]:
+        updated = db.update_webhook(
+            hook_id,
+            name=body.name,
+            apple_id=body.apple_id,
+            udids=body.udids,
+            bundle_id=body.bundle_id,
+            install_after_sign=body.install_after_sign,
+            auto_refresh=body.auto_refresh,
+            remove_plugins=body.remove_plugins,
+            enabled=body.enabled,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Không tìm thấy webhook.")
+        logger.info("Updated webhook id=%d slug=%s enabled=%s", hook_id, updated["slug"], updated["enabled"])
+        return {"ok": True, "webhook": _public_hook_view(updated, request)}
+
+    @web.post("/api/webhooks/{hook_id}/rotate")
+    def api_rotate_webhook_token(hook_id: int, request: Request) -> Dict[str, Any]:
+        new_token = _generate_hook_token()
+        updated = db.rotate_webhook_token(hook_id, _hash_hook_token(new_token), _mask_hook_token(new_token))
+        if not updated:
+            raise HTTPException(status_code=404, detail="Không tìm thấy webhook.")
+        view = _public_hook_view(updated, request)
+        view["token"] = new_token
+        view.update(_build_hook_snippets(view["url"], updated["name"], new_token))
+        logger.info("Rotated token for webhook id=%d slug=%s", hook_id, updated["slug"])
+        return {"ok": True, "webhook": view}
+
+    @web.delete("/api/webhooks/{hook_id}")
+    def api_delete_webhook(hook_id: int) -> Dict[str, Any]:
+        deleted = db.delete_webhook(hook_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Không tìm thấy webhook.")
+        logger.info("Deleted webhook id=%d", hook_id)
+        return {"ok": True}
+
+    def _extract_hook_token(request: Request) -> str:
+        auth = request.headers.get("authorization", "")
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        return request.headers.get("x-webhook-token", "").strip()
+
+    @web.post("/api/hooks/{slug}")
+    async def api_hook_trigger(slug: str, request: Request) -> Dict[str, Any]:
+        hook = db.get_webhook_by_slug(slug)
+        if not hook:
+            raise HTTPException(status_code=404, detail="Webhook không tồn tại.")
+
+        provided = _extract_hook_token(request)
+        if not provided or not hmac.compare_digest(_hash_hook_token(provided), hook["token_hash"]):
+            logger.warning("Webhook auth failed: slug=%s", slug)
+            raise HTTPException(status_code=401, detail="Sai hoặc thiếu token xác thực webhook.")
+
+        if not hook["enabled"]:
+            raise HTTPException(status_code=403, detail="Webhook đang tạm tắt.")
+
+        settings = paths.load_settings()
+        work_dir = Path(tempfile.mkdtemp(prefix="mysigner_hook_"))
+        try:
+            content_type = (request.headers.get("content-type") or "").lower()
+            override_app_name = ""
+            override_bundle_id = ""
+            override_version = ""
+            do_install = bool(hook["install_after_sign"])
+
+            if "multipart/form-data" in content_type:
+                form = await request.form()
+                upload = form.get("ipa_file") or form.get("file")
+                if not upload or not hasattr(upload, "file"):
+                    raise HTTPException(status_code=400, detail="Thiếu file IPA (field 'ipa_file' hoặc 'file').")
+                fname = Path(getattr(upload, "filename", None) or "build.ipa").name
+                ipa_path = work_dir / (fname if fname.lower().endswith(".ipa") else f"{fname}.ipa")
+                total = 0
+                with ipa_path.open("wb") as f:
+                    while True:
+                        chunk = upload.file.read(1024 * 256)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > MAX_HOOK_IPA_BYTES:
+                            raise HTTPException(status_code=413, detail="File IPA vượt quá giới hạn 500 MB.")
+                        f.write(chunk)
+                override_app_name = str(form.get("app_name") or "").strip()
+                override_bundle_id = str(form.get("bundle_id") or "").strip()
+                override_version = str(form.get("app_version") or "").strip()
+                if "install" in form:
+                    do_install = str(form.get("install")).lower() in ("1", "true", "yes", "on")
+            elif "application/json" in content_type:
+                body = await request.json()
+                ipa_url = str(body.get("ipa_url") or "").strip()
+                if not ipa_url:
+                    raise HTTPException(status_code=400, detail="JSON body cần có 'ipa_url'.")
+                fname = Path(urlparse(ipa_url).path).name or "build.ipa"
+                ipa_path = work_dir / (fname if fname.lower().endswith(".ipa") else f"{fname}.ipa")
+                dl_token = str(body.get("download_token") or body.get("github_token") or "").strip()
+                _download_ipa_from_url(ipa_url, ipa_path, bearer_token=dl_token)
+                override_app_name = str(body.get("app_name") or "").strip()
+                override_bundle_id = str(body.get("bundle_id") or "").strip()
+                override_version = str(body.get("app_version") or "").strip()
+                if "install" in body:
+                    do_install = bool(body["install"])
+            else:
+                raise HTTPException(
+                    status_code=415,
+                    detail="Hỗ trợ multipart/form-data (field ipa_file) hoặc application/json (field ipa_url).",
+                )
+
+            apple_id = (hook["apple_id"] or "").strip()
+            if not apple_id:
+                raise HTTPException(status_code=400, detail="Webhook chưa cấu hình Apple ID để ký.")
+
+            target_udids = list(hook["udids"] or [])
+            if not target_udids:
+                try:
+                    target_udids = [d.udid for d in device_list_devices()]
+                except Exception:
+                    target_udids = []
+            if not target_udids:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Webhook chưa chọn máy iOS nào và không phát hiện thiết bị USB.",
+                )
+
+            with tempfile.TemporaryDirectory(prefix="mysigner_hook_meta_") as tmp_meta:
+                orig_info = read_ipa_info(safe_extract_ipa(ipa_path, Path(tmp_meta)))
+
+            effective_bundle = override_bundle_id or hook["bundle_id"] or orig_info.bundle_id
+            effective_name = override_app_name or hook["name"] or orig_info.display_name
+
+            anisette = RemoteAnisetteClient(
+                settings.anisette_servers, state_path=paths.base / "adi_v3.json"
+            )
+            session = ensure_valid_session(apple_id, paths.sessions_dir, paths.base, anisette)
+            portal = AppleDeveloperPortal(session, anisette)
+            try:
+                materials = portal.prepare_signing_materials(
+                    udids=target_udids,
+                    bundle_id=effective_bundle,
+                    app_name=effective_name,
+                    certs_dir=paths.certs_dir,
+                )
+            except Exception as portal_exc:
+                if any(k in str(portal_exc).lower() for k in ("1100", "auth", "session", "expired", "401")):
+                    session = ensure_valid_session(
+                        apple_id, paths.sessions_dir, paths.base, anisette, force_refresh=True
+                    )
+                    portal = AppleDeveloperPortal(session, anisette)
+                    materials = portal.prepare_signing_materials(
+                        udids=target_udids,
+                        bundle_id=effective_bundle,
+                        app_name=effective_name,
+                        certs_dir=paths.certs_dir,
+                    )
+                else:
+                    raise
+
+            out_dir = paths.base / "signed"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_ipa = out_dir / f"{ipa_path.stem}_signed.ipa"
+            zsign_bin = find_zsign(paths, settings.zsign_path)
+            result = run_sign_ipa(
+                input_ipa=ipa_path,
+                output_ipa=out_ipa,
+                p12_path=materials.p12_path,
+                p12_password=materials.p12_password,
+                provision_path=materials.provision_path,
+                paths=paths,
+                zsign_path=zsign_bin,
+                new_bundle_id=materials.bundle_id,
+                new_name=override_app_name or None,
+                new_version=override_version or None,
+                dylibs=[],
+                remove_plugins=bool(hook["remove_plugins"]),
+            )
+
+            install_results: List[Dict[str, Any]] = []
+            if do_install:
+                for tid in target_udids:
+                    rhost = db.get_remote_host(tid)
+                    try:
+                        try:
+                            dev = device_install_ipa(
+                                result.output_ipa,
+                                udid=tid,
+                                remote_host=None,
+                                pairings_dir=paths.pairings_dir,
+                            )
+                        except Exception:
+                            if not rhost:
+                                raise
+                            dev = device_install_ipa(
+                                result.output_ipa,
+                                udid=tid,
+                                remote_host=rhost,
+                                pairings_dir=paths.pairings_dir,
+                            )
+                        install_results.append(
+                            {"udid": dev.udid, "device": dev.name or dev.udid, "ok": True, "error": ""}
+                        )
+                    except Exception as exc:
+                        install_results.append(
+                            {"udid": tid, "device": tid, "ok": False, "error": str(exc)}
+                        )
+
+            if hook["auto_refresh"]:
+                for tid in target_udids:
+                    db.upsert_installation(
+                        udid=tid,
+                        bundle_id=result.ipa_info.bundle_id,
+                        app_name=result.ipa_info.display_name,
+                        ipa_path=ipa_path,
+                        dylibs=[],
+                        apple_id=apple_id,
+                        p12_path=str(materials.p12_path),
+                        provision_path=str(materials.provision_path),
+                        valid_days=7,
+                        auto_refresh=True,
+                    )
+
+            ok_devs = [r["device"] for r in install_results if r["ok"]]
+            status_msg = f"ok: {result.output_ipa.name}" + (
+                f" -> {', '.join(ok_devs)}" if ok_devs else ""
+            )
+            db.record_webhook_run(hook["id"], status_msg)
+            logger.info("Webhook sign OK: slug=%s app=%s file=%s", slug, result.ipa_info.display_name, out_ipa.name)
+
+            if settings.telegram_enabled:
+                try:
+                    tg_token, tg_chat = resolve_telegram_credentials(settings, base_dir=paths.base)
+                    if tg_token and tg_chat:
+                        send_telegram_message(
+                            tg_token,
+                            tg_chat,
+                            f"<b>🚀 [MySigner Webhook] Ký tự động thành công!</b>\n"
+                            f"Hook: <code>{hook['name']}</code>\n"
+                            f"App: <b>{result.ipa_info.display_name}</b> (<code>{result.ipa_info.bundle_id}</code>)\n"
+                            f"File: <code>{out_ipa.name}</code>"
+                            + (f"\nĐã cài: {', '.join(ok_devs)}" if ok_devs else ""),
+                        )
+                except Exception as tg_exc:
+                    logger.warning("Webhook Telegram notify failed: %s", tg_exc)
+
+            base_url = str(request.base_url).rstrip("/")
+            return {
+                "ok": True,
+                "hook": slug,
+                "hook_name": hook["name"],
+                "app_name": result.ipa_info.display_name,
+                "bundle_id": result.ipa_info.bundle_id,
+                "output_file": out_ipa.name,
+                "download_url": f"{base_url}/api/download/{out_ipa.name}",
+                "installed_devices": install_results,
+            }
+        except HTTPException as exc:
+            db.record_webhook_run(hook["id"], f"error: {exc.detail}")
+            raise
+        except Exception as exc:
+            db.record_webhook_run(hook["id"], f"error: {exc}")
+            logger.error("Webhook sign failed slug=%s: %s", slug, exc)
+            raise HTTPException(status_code=400, detail=str(exc))
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
     return web
